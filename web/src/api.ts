@@ -8,6 +8,19 @@ export const PREFIX = import.meta.env.BASE_URL.replace(/\/app\/$/, '')
 export type Verdict = 'within' | 'outside' | 'unverified' | 'not_judged'
 export type Answers = { match: number; acceptable: number; drift: number; unclear: number }
 
+/** A candidate against the original on the requests both have the figure for; pct null (with a note) when withheld. */
+export type Comparison = { requests: number; compared: number; candidate: number | null; original: number | null; pct: number | null; note: string | null }
+export type Measure = 'cost' | 'latency' | 'input_tokens' | 'output_tokens' | 'output_chars'
+export type Comparisons = Partial<Record<Measure, Comparison>>
+/** How an audit's cost is worked out: the prices used and where they came from. */
+export type CostBasis = {
+  compared_at: string
+  spend_is: string
+  models: { model: string; roles: string[]; calls: number; priced_calls: number; input: number | null; output: number | null; cache_read: number | null; cache_write: number | null; source: string | null; reason: string | null }[]
+  unpriced_calls: number
+  comparisons: Record<string, Comparisons>
+}
+
 export type LabelSummary = {
   label: string
   models: string[]
@@ -24,6 +37,7 @@ export type LabelSummary = {
   cost_vs_original_pct?: number | null
   latency_vs_original_pct?: number | null
   output_tokens_vs_original_pct?: number | null
+  comparison?: Comparisons | null
   avg_input_tokens?: number | null
   avg_output_tokens?: number | null
   avg_reasoning_tokens?: number | null
@@ -106,6 +120,7 @@ export type Result = {
   candidates: CandidateResult[]
   request?: { messages: { role: string; content: string }[]; tools: string[]; settings?: Record<string, unknown> | null } | null
   notes?: string[] | null
+  comparison?: Record<string, Comparisons> | null
 }
 export type ResultsPage = { page: number; per_page: number; total: number; results: Result[] }
 

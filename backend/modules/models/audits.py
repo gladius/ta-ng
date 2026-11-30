@@ -364,31 +364,29 @@ def _verdicts(audit):
     latency_vs_original_pct, consistency}}} from the job's results, by the samples' ids."""
     site_of = {s["id"]: st for st, ss in audit["samples"].items() for s in ss}
     agg = defaultdict(lambda: defaultdict(lambda: {"requests": 0, "within": 0, "outside": 0, "unverified": 0,
-                                                   "not_judged": 0, "cost": [], "lat": [], "base_cost": [], "base_lat": [], "fit": []}))
-    for r in jobs.results(audit["job_id"]):
+                                                   "not_judged": 0, "fit": []}))
+    cells = defaultdict(dict)                              # {site: {request: {label: cell row}}}, for the comparison
+    for n, r in enumerate(jobs.results(audit["job_id"])):
         st = site_of.get(r["id"])
         if st is None:                                     # "" is the key of your requests
             continue
-        base_lat, base_cost = jobs.original_averages(r)
+        cells[st][n] = {row["label"]: row for row in jobs._cell_rows(None, n, r)}
         for cand in r["candidates"]:
             a = agg[st][cand["label"]]
             a["requests"] += 1
             a[cand["verdict"]] += 1
-            if cand.get("cost_usd") is not None and base_cost:
-                a["cost"].append(cand["cost_usd"]); a["base_cost"].append(base_cost)
-            if cand.get("latency_ms") is not None and base_lat:
-                a["lat"].append(cand["latency_ms"]); a["base_lat"].append(base_lat)
             if cand.get("fit_rate") is not None:
                 a["fit"].append(cand["fit_rate"])
     out = {}
     for st, by in agg.items():
         out[st] = {}
+        comp = jobs.compare_requests(cells[st])
         for cand, a in by.items():
             n = a["requests"] or 1
-            pct = lambda xs, bs: round((sum(xs) / len(xs) - sum(bs) / len(bs)) / (sum(bs) / len(bs)) * 100) if xs and bs and sum(bs) else None
+            pct = lambda m: ((comp.get(cand) or {}).get(m) or {}).get("pct")
             out[st][cand] = {"requests": a["requests"], "within": a["within"], "outside": a["outside"], "unverified": a["unverified"],
-                             "pass_rate": round(a["within"] / n, 3), "cost_vs_original_pct": pct(a["cost"], a["base_cost"]),
-                             "latency_vs_original_pct": pct(a["lat"], a["base_lat"]),
+                             "pass_rate": round(a["within"] / n, 3), "cost_vs_original_pct": pct("cost"),
+                             "latency_vs_original_pct": pct("latency"),
                              "fit_rate": round(sum(a["fit"]) / len(a["fit"]), 3) if a["fit"] else None,
                              "verdict": "not judged" if a["not_judged"] == a["requests"] else
                                         "passes" if a["within"] == a["requests"] else "drifts" if a["outside"] else "not verified"}

@@ -201,6 +201,39 @@ class Answers(_Out):
     unclear: int = Field(description="Not judged: the call failed or the judges were unsure")
 
 
+class Comparison(_Out):
+    requests: int = Field(description="Requests this candidate ran on")
+    compared: int = Field(description="Of them, the ones with this figure on both sides: the only ones compared")
+    candidate: Optional[float] = Field(description="The candidate's figure over the compared requests")
+    original: Optional[float] = Field(description="The original's figure over the same requests")
+    pct: Optional[int] = Field(description="Candidate vs original, -72 means 72% lower; null when under 90% of the "
+                                           "requests could be compared, or the original's figure is zero")
+    note: Optional[str] = Field(description="Why there is no percentage")
+
+
+class PricedModel(_Out):
+    model: str
+    roles: list[str] = Field(description="'original', a candidate label, or 'judge'")
+    calls: int = Field(description="Its calls in this audit (the judge's not counted)")
+    priced_calls: int = Field(description="Of them, the ones with a cost")
+    input: Optional[float] = Field(description="$ per 1M tokens; null when it has no price")
+    output: Optional[float]
+    cache_read: Optional[float] = Field(description="$ per 1M; 0.1 x input when the price list has none")
+    cache_write: Optional[float] = Field(description="$ per 1M; 1.25 x input when the price list has none")
+    source: Optional[str] = Field(description="gateway (its /model/info price for exactly this name) or catalog "
+                                              "(no gateway reachable)")
+    reason: Optional[str] = Field(description="Why it has no price")
+
+
+class CostBasis(_Out):
+    compared_at: str = Field(description="How the cost figures are compared")
+    spend_is: str = Field(description="What the audit's spend counts")
+    models: list[PricedModel]
+    unpriced_calls: int = Field(description="Calls without a cost: left out of every cost comparison and of spend")
+    comparisons: dict[str, dict[str, Comparison]] = Field(description="Per candidate label, the comparisons behind "
+                                                                       "its percentages (as in the summary)")
+
+
 class LabelSummary(_Out):
     label: str = Field(description="A candidate label, or 'original' for the baseline row")
     models: list[str] = Field(description="Models this label was asked to call")
@@ -214,8 +247,14 @@ class LabelSummary(_Out):
     avg_latency_ms: Optional[int]
     avg_cost_usd: Optional[float] = Field(description="Per call, over the same requests as the original's")
     within_rate: Optional[float] = Field(default=None, description="Candidates: within / requests")
-    cost_vs_original_pct: Optional[int] = Field(default=None, description="Candidates: -72 means 72% cheaper")
-    latency_vs_original_pct: Optional[int] = Field(default=None, description="Candidates: -31 means 31% faster")
+    cost_vs_original_pct: Optional[int] = Field(default=None, description="Candidates: -72 means 72% cheaper; "
+                                                "comparison.cost's percentage (tokens at list price, the same requests)")
+    latency_vs_original_pct: Optional[int] = Field(default=None, description="Candidates: -31 means 31% faster; "
+                                                   "comparison.latency's percentage (medians, the same requests)")
+    comparison: Optional[dict[str, Comparison]] = Field(default=None, description=
+        "Candidates: per figure (cost, latency, input_tokens, output_tokens, output_chars), the candidate against the "
+        "original on the requests that have it on both sides. Cost is per call at list price: every input token at the "
+        "input price, since a cache hit depends on call order, not on the model")
     avg_input_tokens: Optional[float] = Field(default=None, description="Per call, the cached part included")
     avg_output_tokens: Optional[float] = Field(default=None, description="Per call, the reasoning included")
     avg_reasoning_tokens: Optional[float] = Field(default=None, description="Per call; null when not reported")
@@ -338,6 +377,9 @@ class Result(_Out):
     request: Optional[Sent] = Field(default=None, description="What was sent; on the one-request call only")
     notes: Optional[list[str]] = Field(default=None, description="What the request carries that a reader should know, "
                                                                   "e.g. 'carries 2 images'; on the one-request call only")
+    comparison: Optional[dict[str, dict[str, Comparison]]] = Field(default=None, description=
+        "Per candidate label, its figures on this request against the original's (as in the summary); on the "
+        "one-request call only")
 
 
 class ResultsPage(_Out):

@@ -14,6 +14,7 @@
 
 With "callback_url", the audit's status is POSTed there once it ends. The UI, the router and release pipelines all
 use these routes; the measurement underneath (validation/) is internal."""
+import time
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -210,6 +211,11 @@ def listing(page: int = Query(1, ge=1), per_page: int = Query(50, ge=1, le=200),
     return out
 
 
+# in every ETag: a new version of the app computes the body anew (a new figure, a corrected one), so a body cached
+# before it started is never "unchanged". ponytail: per process; behind several instances fewer 304s, still correct
+_BOOT = "%x" % int(time.time())
+
+
 @api.get("/{audit_id}", summary="Status, summary and verdicts", responses={
     200: {"model": public.Status}, 304: {"description": "Unchanged since the ETag sent as If-None-Match"},
     404: {"description": "No such audit"}})
@@ -219,8 +225,8 @@ def status(audit_id: str, if_none_match: Optional[str] = Header(None)):
     a = _audit(audit_id)
     job = jobs.get(a["job_id"]) if a["job_id"] else None
     cb = jobs.callback(a["job_id"]) if a["job_id"] else None
-    tag = 'W/"%s-%d-%d-%s-%s"' % (a["status"], job["items_done"] if job else 0, job["workers"] if job else 0,
-                                  job and job["updated_at"], cb and "%s%s" % (cb["sent_at"], bool(cb["error"])))
+    tag = 'W/"%s-%s-%d-%d-%s-%s"' % (_BOOT, a["status"], job["items_done"] if job else 0, job["workers"] if job else 0,
+                                     job and job["updated_at"], cb and "%s%s" % (cb["sent_at"], bool(cb["error"])))
     if if_none_match == tag:
         return Response(status_code=304, headers={"ETag": tag})
     return JSONResponse(_status_body(a), headers={"ETag": tag})
@@ -259,6 +265,45 @@ def results(audit_id: str, page: int = Query(1, ge=1), per_page: int = Query(50,
     return {"page": page, "per_page": per_page, "total": total, "results": res}
 
 
+@api.get("/{audit_id}/cost", summary="How cost is worked out", responses={
+    200: {"model": public.CostBasis}, 404: {"description": "No such audit"}, 409: {"description": "Still sampling"}})
+def cost(audit_id: str):
+    """The prices behind an audit's cost figures, where each came from, and what has no price."""
+    from app import registry
+    from validation.pricing import _rates
+    job_id = _job_of(audit_id)
+    calls = {}                                            # model -> [roles, calls, priced calls]
+    def count(model, role, runs):
+        got = calls.setdefault(model, [[], 0, 0])
+        if role not in got[0]:
+            got[0].append(role)
+        got[1] += len(runs)
+        got[2] += sum(1 for x in runs if x.get("cost_usd") is not None)
+    for r in jobs.results(job_id):
+        for x in r["reference"]["runs"]:
+            if not x.get("recorded"):
+                count(x.get("model") or r["model"], "original", [x])
+        for c in r["candidates"]:
+            for x in c["runs"]:
+                count(x.get("model") or c["model"], c["label"], [x])
+    judge = (jobs.get(job_id) or {}).get("judge_model")
+    if judge and (jobs.get(job_id)["spec"] or {}).get("judge", True):
+        calls.setdefault(judge, [[], 0, 0])[0].append("judge")
+    gateway = registry.has_gateway()
+    models = []
+    for m, (roles, n, priced) in calls.items():
+        rates, (_, why) = _rates(m), registry.exact_price(m)
+        models.append({"model": m, "roles": roles, "calls": n, "priced_calls": priced,
+                       **{k: rates and rates[k] for k in ("input", "output", "cache_read", "cache_write")},
+                       "source": rates and ("gateway" if gateway else "catalog"), "reason": why})
+    return {"compared_at": "list price: a call's tokens, every input token at the input price, whether the cache "
+                           "served it or not (a cache hit depends on what ran just before, not on the model); "
+                           "candidate and original over the same requests",
+            "spend_is": "what the calls were billed: cache reads and writes at their own prices",
+            "models": models, "unpriced_calls": sum(n - p for _, n, p in calls.values()),
+            "comparisons": jobs.comparisons([job_id]).get(job_id, {})}
+
+
 @api.get("/{audit_id}/results/{request_id:path}", summary="One request's result", responses={
     200: {"model": public.Result}, 404: {"description": "No such audit, or the request has not finished"}})
 def one_result(audit_id: str, request_id: str):
@@ -270,7 +315,9 @@ def one_result(audit_id: str, request_id: str):
         raise HTTPException(404, "no finished request %r in this audit" % request_id)
     from connectors.bigquery.source import media_notes
     trace = got[0]["request"]
-    return {**got[1], "notes": media_notes(trace.get("media")) or None, "request": {"messages": [{"role": m["role"], "content": m["content"]}
+    return {**got[1], "notes": media_notes(trace.get("media")) or None,
+            "comparison": jobs.compare_requests({0: {c["label"]: c for c in jobs._cell_rows(None, 0, got[1])}}),
+            "request": {"messages": [{"role": m["role"], "content": m["content"]}
                                                for m in trace.get("input_messages", [])],
                                   "tools": [t[0] for t in trace.get("tools_defined", [])],
                                   "settings": {k: v for k, v in (trace.get("logged_request") or {}).items()

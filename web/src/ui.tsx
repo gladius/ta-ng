@@ -51,8 +51,6 @@ export const pct = (v: number | null | undefined) => (v == null ? '—' : Math.r
 export const change = (p: number | null | undefined) => (p == null ? '' : (p > 0 ? '+' : p < 0 ? '−' : '±') + Math.abs(p) + '%')
 export const when = (iso: string) => iso.slice(0, 16).replace('T', ' ')
 export const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-/** A value against the original's, in % (−72 = 72% less); null when either is unknown. */
-export const vsPct = (v: number | null, base: number | null) => (v == null || !base ? null : Math.round((v / base - 1) * 100))
 
 type Judged = { category: Category | null; kept: boolean; error: string | null; reason: string }
 /** What one answer was judged; older results carry no category, only kept or not. */

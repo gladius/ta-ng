@@ -1,13 +1,13 @@
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { candidates, get, PREFIX, type ResultsPage } from '../api'
+import { candidates, get, PREFIX, type Comparison, type CostBasis, type LabelSummary, type Measure, type ResultsPage } from '../api'
 import { usecaseName } from '../cache'
 import { STATUS, STRATEGY_NAME, VerdictChip, type Audit } from './ModelAudits'
-import { AnswersBar, change, CONSISTENCY, count, Failed, FIT, Legend, Loading, money, Page, pct, verdictWord, vsPct, when } from '../ui'
+import { AnswersBar, change, CONSISTENCY, count, Failed, FIT, Legend, Loading, money, Page, pct, verdictWord, when } from '../ui'
 
 const PER_PAGE = 50
-const MEASURES = [['Output tokens per call', 'avg_output_tokens'], ['Cost per call', 'avg_cost_usd'], ['Latency', 'avg_latency_ms']] as const
+const MEASURES = [['Output tokens per call', 'output_tokens'], ['Cost per call', 'cost'], ['Latency', 'latency']] as const
 const SHOW = [['all', 'All'], ['problems', 'Needs a look'], ['split', 'Candidates disagree']] as const
 type Show = (typeof SHOW)[number][0]
 
@@ -34,6 +34,11 @@ export default function Batch() {
     queryFn: () => get<ResultsPage>(`/audit/models/${jobId}/results?show=${show}&page=${page}&per_page=${PER_PAGE}&q=${encodeURIComponent(q)}`),
     enabled: !!job.data && job.data.status !== 'sampling',
   })
+  const basis = useQuery({                                  // the prices behind the cost figures
+    queryKey: ['cost', jobId, job.data?.items_done],
+    queryFn: () => get<CostBasis>(`/audit/models/${jobId}/cost`),
+    enabled: !!job.data && job.data.status !== 'sampling',
+  })
   const counts = useQueries({
     queries: SHOW.map(([k]) => ({
       queryKey: ['count', jobId, k, q, job.data?.items_done],
@@ -51,7 +56,12 @@ export default function Batch() {
   const baseModel = base?.models.length === 1 ? base.models[0] : null      // one model behind every request: name it
   const vs = baseModel ?? 'original'
   const n = (v?: number | null) => (v == null ? '—' : Math.round(v).toLocaleString())
-  const delta = (v?: number | null, b?: number | null) => { const p = vsPct(v ?? null, b ?? null); return p == null ? null : <div><b>{p === 0 ? 'same' : change(p)}</b></div> }
+  const first = cands.find((s) => s.comparison)?.comparison           // the original's figures, as compared
+  /** A label's figure as compared: the candidate's own, or the original's over the same requests. */
+  const fig = (s: LabelSummary, m: Measure, avg?: number | null) =>
+    (s === base ? first?.[m]?.original : s.comparison?.[m]?.candidate) ?? avg ?? null
+  const delta = (c?: Comparison | null) => c?.pct != null ? <div><b>{c.pct === 0 ? 'same' : change(c.pct)}</b></div>
+    : c?.note ? <div className="muted" title={c.note}>n/a</div> : null
   const fact = (name: string, p?: number | null) => p != null && <span className="fact"><span className="muted">{name}</span> <b>{p === 0 ? 'same' : change(p)}</b></span>
   const sites = Object.keys(j.samples ?? {}).filter(Boolean)                 // call-sites of a sampled audit; none for sent requests
   const picked = Object.fromEntries(Object.entries(j.samples ?? {}).flatMap(([st, xs]) => xs.map((x) => [x.id, { st, why: x.why, notes: x.notes ?? [] }])))
@@ -81,7 +91,7 @@ export default function Batch() {
           )}
           {j.status === 'sampling' && <p>Sampling requests from the log…</p>}
           {j.callback?.error && <p>Callback failed: {j.callback.error}</p>}
-          {j.unpriced_calls > 0 && <p>{j.unpriced_calls} calls without a catalog price: spend is understated.</p>}
+          {j.unpriced_calls > 0 && <p>{j.unpriced_calls} calls without a price: left out of the cost figures, and spend is understated.</p>}
         </div>
       )}
 
@@ -129,25 +139,25 @@ export default function Batch() {
               <tbody>
                 {[base, ...cands].map((s) => {
                   const isBase = s === base
-                  const cell = (v: number | null | undefined, b: number | null | undefined, shown: string) => (
-                    <td className="num nowrap"><span className="mono">{shown}</span>{!isBase && delta(v, b)}</td>
+                  const cell = (m: Measure, shown: string) => (
+                    <td className="num nowrap"><span className="mono">{shown}</span>{!isBase && delta(s.comparison?.[m])}</td>
                   )
                   const k = whole ? s.requests : 1
-                  const kb = whole ? base.requests : 1
                   const t = (v?: number | null) => (v == null ? null : v * k)
+                  const cost = fig(s, 'cost')
                   return (
                     <tr key={s.label} className={isBase ? 'base-row' : ''}>
                       <td className="nowrap"><b>{isBase ? vs : s.label}</b>{isBase && <div className="muted">{baseModel ? 'baseline' : `baseline · ${base.models.join(', ')}`}</div>}</td>
                       {judged && <td>{isBase ? <span className="muted" title={CONSISTENCY}>consistency {pct(s.avg_consistency)}</span>
                         : s.judged === false ? <span className="muted">not judged</span>
                         : <><b className="mono" title={FIT}>{pct(s.avg_fit_rate)}</b> {s.answers && <AnswersBar a={s.answers} />}</>}</td>}
-                      {cell(t(s.avg_input_tokens), (base.avg_input_tokens ?? 0) * kb, n(t(s.avg_input_tokens)))}
-                      {cell(t(s.avg_output_tokens), (base.avg_output_tokens ?? 0) * kb, n(t(s.avg_output_tokens)))}
+                      {cell('input_tokens', n(t(fig(s, 'input_tokens', s.avg_input_tokens))))}
+                      {cell('output_tokens', n(t(fig(s, 'output_tokens', s.avg_output_tokens))))}
                       {<td className="num nowrap"><span className="mono">{n(t(s.avg_reasoning_tokens))}</span>
                         {s.avg_reasoning_tokens != null && !!s.avg_output_tokens && <div className="muted">{Math.round((s.avg_reasoning_tokens / s.avg_output_tokens) * 100)}% of output</div>}</td>}
-                      {cell(s.avg_output_chars, base.avg_output_chars, s.avg_output_chars == null ? '—' : n(s.avg_output_chars) + ' chars')}
-                      {cell(t(s.avg_cost_usd), (base.avg_cost_usd ?? 0) * kb, whole ? money(t(s.avg_cost_usd)) : money(s.avg_cost_usd == null ? null : s.avg_cost_usd * 1000, 2))}
-                      {cell(s.avg_latency_ms, base.avg_latency_ms, s.avg_latency_ms == null ? '—' : (s.avg_latency_ms / 1000).toFixed(1) + ' s')}
+                      {cell('output_chars', fig(s, 'output_chars', s.avg_output_chars) == null ? '—' : n(fig(s, 'output_chars', s.avg_output_chars)) + ' chars')}
+                      {cell('cost', whole ? money(t(cost)) : money(cost == null ? null : cost * 1000, 2))}
+                      {cell('latency', fig(s, 'latency', s.avg_latency_ms) == null ? '—' : (fig(s, 'latency', s.avg_latency_ms)! / 1000).toFixed(1) + ' s')}
                     </tr>
                   )
                 })}
@@ -162,20 +172,20 @@ export default function Batch() {
         <section className="panel">
           <div className="panel-head"><h2>Against {vs}</h2><span className="tick-note"><i />{vs}</span></div>
           <div className="charts">
-            {MEASURES.filter(([, k]) => base[k] != null).map(([name, k]) => {
+            {MEASURES.filter(([, k]) => fig(base, k) != null).map(([name, k]) => {
               const rows = [base, ...cands]
-              const max = Math.max(...rows.map((s) => s[k] ?? 0)) || 1
+              const max = Math.max(...rows.map((s) => fig(s, k) ?? 0)) || 1
               return (
                 <div key={k}>
                   <h3 className="eyebrow">{name}</h3>
                   {rows.map((s) => {
-                    const v = s[k] ?? null
-                    const p = vsPct(v, base[k] ?? null)
+                    const v = fig(s, k)
+                    const p = s.comparison?.[k]?.pct ?? null
                     return (
                       <div className="chart-row" key={s.label}>
                         <span className="chart-name" title={s === base ? vs : s.label}>{s === base ? vs : s.label}</span>
-                        <span className="vs-track wide"><b className={s === base ? 'base' : ''} style={{ width: v == null ? 0 : (v / max) * 100 + '%' }} /><i style={{ left: ((base[k] ?? 0) / max) * 100 + '%' }} /></span>
-                        <span className={'chart-val' + (s === base ? ' muted' : '')}>{s === base ? 'baseline' : p == null ? '—' : p === 0 ? 'same' : change(p)}</span>
+                        <span className="vs-track wide"><b className={s === base ? 'base' : ''} style={{ width: v == null ? 0 : (v / max) * 100 + '%' }} /><i style={{ left: ((fig(base, k) ?? 0) / max) * 100 + '%' }} /></span>
+                        <span className={'chart-val' + (s === base ? ' muted' : '')}>{s === base ? 'baseline' : p == null ? (s.comparison?.[k]?.note ? 'n/a' : '—') : p === 0 ? 'same' : change(p)}</span>
                       </div>
                     )
                   })}
@@ -280,6 +290,28 @@ export default function Batch() {
           {page < pages && <button className="btn" onClick={() => set({ page: String(page + 1) })}>Next ›</button>}
         </div>
       </section>
+      {!!basis.data?.models.length && (
+        <section className="panel">
+          <div className="panel-head"><h2>Prices used</h2><span className="muted">$ per 1M tokens</span></div>
+          <div className="scroll">
+            <table className="grid">
+              <thead><tr><th>Model</th><th>Used as</th><th className="num">Calls</th><th className="num">Input</th><th className="num">Output</th>
+                <th className="num">Cache read</th><th className="num">Cache write</th><th>Price from</th></tr></thead>
+              <tbody>
+                {basis.data.models.map((m) => (
+                  <tr key={m.model}>
+                    <td className="mono">{m.model}</td>
+                    <td>{m.roles.map((r) => (r === 'original' ? 'baseline' : r)).join(', ')}</td>
+                    <td className="num">{m.calls || '—'}</td>
+                    {[m.input, m.output, m.cache_read, m.cache_write].map((v, i) => <td key={i} className="num mono">{v == null ? '—' : '$' + v.toFixed(2)}</td>)}
+                    <td>{m.source ?? <span className="muted">{m.reason}</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       <p className="meta">
         {j.id} · {STRATEGY_NAME[j.strategy] ?? j.strategy} · {j.items_done} of {j.items_total} requests done
         {j.spec && (j.spec.judge === false ? ' · not judged' : ` · ${j.spec.first_runs ?? j.spec.candidate_runs} to ${j.spec.candidate_runs} answers per model · judge ${j.spec.judge_model}`)}{j.spec?.max_output_tokens ? ` · output cap ${j.spec.max_output_tokens.toLocaleString()}` : ''} · started {when(j.created_at)} by {j.trigger}

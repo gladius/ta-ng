@@ -550,3 +550,39 @@ def test_rerun_sets_no_output_limit_the_original_did_not_set(monkeypatch):
     audit.replay({"logged_request": logged, "output": "a long answer", "usage": {"output_tokens": 900}}, "claude-haiku-4-5")
     audit.replay({"logged_request": logged, "max_output_tokens": 300}, "claude-haiku-4-5")
     assert "max_tokens" not in seen[0] and seen[1]["max_tokens"] == 300
+
+
+def test_a_comparison_is_over_the_requests_both_sides_have():
+    """The original has no price on two of three requests: they drop out of BOTH sides. Averaging each side over its
+    own requests showed the candidate 51% cheaper when it is 34% dearer on the request both have."""
+    from validation.compare import compare
+    pairs = [(13.4, 10.0), (1.0, None), (1.2, None)]
+    got = compare(pairs)
+    assert (got["compared"], got["candidate"], got["original"]) == (1, 13.4, 10.0)
+    assert got["pct"] is None and got["note"] == "only 1 of 3 requests have this figure on both sides"
+    got = compare([(13.4, 10.0)] * 9 + [(1.0, None)])                         # 90% comparable: a percentage
+    assert (got["pct"], got["compared"], got["requests"]) == (34, 9, 10)
+    assert compare([(1.0, 0.0)])["note"] == "the original's figure is zero"
+    assert compare([(None, 1.0)])["note"] == "no request has this figure on both sides"
+
+
+def test_cost_is_compared_at_list_price_and_priced_by_exact_name_only(monkeypatch):
+    from app import registry
+    from validation.pricing import cost_of, list_cost
+    per_tok = lambda d: {"input_cost_per_token": d[0] / 1e6, "output_cost_per_token": d[1] / 1e6}
+    monkeypatch.setattr(registry, "_gateway", lambda: ("https://gw.example", "k"))
+    monkeypatch.setattr(registry, "_fetch_model_info", lambda b, k: [
+        {"model_name": "claude-opus-4-6_standard-us", "underlying": "anthropic/claude-opus-4-6", "model_info": per_tok((5, 25))},
+        {"model_name": "eu-sonnet", "underlying": "bedrock/claude-sonnet-5", "model_info": per_tok((3, 15))},
+        {"model_name": "us-sonnet", "underlying": "anthropic/claude-sonnet-5", "model_info": per_tok((4, 15))},
+        {"model_name": "free-model", "underlying": "openai/free-model", "model_info": {}}])
+    registry.refresh()
+    assert registry.exact_price("claude-opus-4-6_standard-us")[0]["input"] == 5
+    assert registry.exact_price("claude-opus-4-6")[0]["output"] == 25             # its underlying id, exactly
+    assert registry.exact_price("claude-opus-4-6-20260101") == (None, "the gateway has no price for claude-opus-4-6-20260101")
+    assert registry.exact_price("claude-sonnet-5") == (None, "the gateway lists claude-sonnet-5 at more than one price")
+    assert registry.price_gaps(["free-model", "eu-sonnet"]) == {"free-model": "the gateway has no price for free-model"}
+    usage = {"input": 100, "cache_read": 900, "cache_write": 0, "output": 50}
+    assert cost_of("eu-sonnet", usage) == round((100 * 3 + 900 * 0.3 + 50 * 15) / 1e6, 9)      # billed: the cache read cheap
+    assert list_cost("eu-sonnet", 1000, 50) == round((1000 * 3 + 50 * 15) / 1e6, 9)             # compared: all input at list
+    assert list_cost("free-model", 1000, 50) is None and list_cost("eu-sonnet", None, 50) is None

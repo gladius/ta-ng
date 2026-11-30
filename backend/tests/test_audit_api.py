@@ -105,7 +105,10 @@ def test_job_runs_and_reports(client):
     res = client.get(j["results_url"]).json()
     assert res["total"] == 2 and [r["id"] for r in res["results"]] == ["req-1", "req-2"]
     assert job_id in [x["id"] for x in client.get("/api/audit/models").json()]
-    assert by["router-a"]["within_rate"] == 1.0 and by["router-a"]["cost_vs_original_pct"] == -80
+    # cost is compared at list price from the tokens (40 in, 6 out on gpt-5.4-mini vs 40 in, 5 out on gpt-5.4), not
+    # by what the runs were billed ($0.002 vs $0.01)
+    assert by["router-a"]["within_rate"] == 1.0 and by["router-a"]["cost_vs_original_pct"] == -67
+    assert by["router-a"]["comparison"]["cost"]["compared"] == 2 and by["router-a"]["comparison"]["latency"]["pct"] == -67
     assert client.get("/api/audit/models/%s/results?show=split" % job_id).json()["total"] == 2
 
 
@@ -495,7 +498,7 @@ def test_job_list_shows_each_candidates_result(client):
     got = client.get("/api/audit/models?with_summary=1").json()[0]
     assert got["id"] == job_id
     assert [(s["label"], s.get("within_rate"), s.get("cost_vs_original_pct")) for s in got["summary"]] == [
-        ("original", None, None), ("router-a", 1.0, -80), ("router-b", 0.0, -90)]
+        ("original", None, None), ("router-a", 1.0, -67), ("router-b", 0.0, -91)]
 
 
 def test_a_batch_counts_each_labels_answers(client, monkeypatch):
@@ -540,11 +543,18 @@ def test_the_api_reference_matches_what_the_api_returns(client, monkeypatch):
     assert [m.role for m in one.request.messages] == ["system", "user"] and one.request.tools == []
     for q in ("", "?with_summary=1"):
         [v.Listed.model_validate(x) for x in client.get("/api/audit/models" + q).json()]
+    basis = v.CostBasis.model_validate(client.get("/api/audit/models/%s/cost" % job_id).json())
+    by = {m.model: m for m in basis.models}
+    assert by["gpt-5.4"].roles == ["original"] and by["gpt-5.4"].calls == by["gpt-5.4"].priced_calls == 8   # 2 x 4 re-runs
+    assert "router-a" in by["gpt-5.4-nano"].roles and by["claude-sonnet-5"].roles == ["judge"]
+    assert (by["gpt-5.4"].source, by["gpt-5.4"].reason) == ("catalog", None)                              # no gateway here
+    assert basis.unpriced_calls == 0 and basis.comparisons["router-a"]["cost"].compared == 2
 
     spec = client.get("/openapi.json").json()
     assert set(spec["paths"]) == {"/api/audit/models", "/api/audit/models/{audit_id}", "/api/audit/models/{audit_id}/resume",
                                   "/api/audit/models/{audit_id}/results", "/api/audit/models/{audit_id}/results/{request_id}",
-                                  "/api/audit/models/strategies", "/api/audit/models/estimate", "/api/audit/models/preview"}
+                                  "/api/audit/models/strategies", "/api/audit/models/estimate", "/api/audit/models/preview",
+                                  "/api/audit/models/{audit_id}/cost"}
     assert spec["paths"]["/api/audit/models/{audit_id}"]["get"]["responses"]["200"]["content"]["application/json"][
         "schema"] == {"$ref": "#/components/schemas/Status"}
     assert client.get("/docs").status_code == 200

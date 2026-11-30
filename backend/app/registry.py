@@ -97,7 +97,44 @@ def _fetch_and_price():
     names = {n for lst in flavours.values() for n in lst}
     _cache.update(loaded=True, deployment=deployment, source=source, available=served,
                   serving=serving, serving_names=names, flavours=flavours, gwmeta=gwmeta,
-                  priced=_gateway_prices(deployment, serving))
+                  priced=_gateway_prices(deployment, serving), exact=_exact_prices(deployment))
+
+
+AMBIGUOUS = "ambiguous"
+
+
+def _exact_prices(deployment):
+    """{name: price | AMBIGUOUS} from the gateway's /model/info: every deployment under its gateway name and its
+    underlying id (with and without the provider prefix), $ per 1M tokens. A name listed at two different prices is
+    ambiguous. A deployment that lists no input and output price is left out: unpriced."""
+    out = {}
+    for m in deployment or []:
+        mi = m.get("model_info") or {}
+        got = {f: round(mi[k] * 1e6, 6) for f, k in _COST.items() if isinstance(mi.get(k), (int, float))}
+        if "input" not in got or "output" not in got:
+            continue
+        under = str(m.get("underlying") or "")
+        for name in {m.get("model_name"), under, under.rsplit("/", 1)[-1]} - {None, ""}:
+            out[name] = got if out.get(name, got) == got else AMBIGUOUS
+    return out
+
+
+def exact_price(model):
+    """-> (price, None) or (None, why it has none). With a reachable gateway, the gateway's price for EXACTLY this
+    name: never a guess by family or part of the name. Without one, the catalog's."""
+    _load()
+    if _cache.get("deployment") is None:
+        p = PRICE.get(canonical_model(model) or model or "")
+        return (p, None) if p else (None, "no catalog price for %s" % model)
+    hit = _cache.get("exact", {}).get(model)
+    if hit == AMBIGUOUS:
+        return None, "the gateway lists %s at more than one price" % model
+    return (hit, None) if hit else (None, "the gateway has no price for %s" % model)
+
+
+def price_gaps(models):
+    """{model: why it has no price} for the ones among `models` that have none."""
+    return {m: why for m in models for p, why in [exact_price(m)] if p is None}
 
 
 def _gateway_prices(deployment, serving):

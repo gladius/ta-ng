@@ -28,7 +28,9 @@ from sqlalchemy import (Table, Column, String, Text, Integer, Float, DateTime, s
 from app.services import db
 from app.services.llm_client import Refused, Unreachable
 from validation import Item, Candidate, Spec, validate_many
+from validation.compare import MEASURES, compare
 from validation.engine import ANSWERS
+from validation.pricing import list_cost
 
 CHUNK = 5                   # requests per group: the engine pools their calls; also the redo cost of a crash
 HEARTBEAT_S = 20
@@ -535,23 +537,58 @@ def summaries(job_ids):
                             "within": int(within or 0), "outside": int(outside or 0), "unverified": int(unverified or 0),
                             "avg_consistency" if label == "original" else "avg_fit_rate": _num(fit, 3),
                             "avg_latency_ms": None if lat is None else round(float(lat)), "avg_cost_usd": _num(cost, 6)})
-    for rows in out.values():
+    comps = comparisons(job_ids)
+    for job_id, rows in out.items():
         base = next((s for s in rows if s["label"] == "original"), {})
         for s in rows:
             if s["label"] == "original":
                 continue
             s["within_rate"] = round(s["within"] / s["requests"], 3) if s["requests"] else None
-            for k, pct in (("avg_cost_usd", "cost_vs_original_pct"), ("avg_latency_ms", "latency_vs_original_pct"),
-                           ("avg_output_tokens", "output_tokens_vs_original_pct")):
-                s[pct] = round((s[k] - base[k]) / base[k] * 100) if s.get(k) is not None and base.get(k) else None
+            s["comparison"] = comps.get(job_id, {}).get(s["label"])
+            for m, pct in (("cost", "cost_vs_original_pct"), ("latency", "latency_vs_original_pct"),
+                           ("output_tokens", "output_tokens_vs_original_pct")):
+                s[pct] = ((s["comparison"] or {}).get(m) or {}).get("pct")
         for s in rows:
             s["flags"] = _flags(s, base)
     return dict(out)
 
 
+def figures(cell):
+    """One request's figures for one label, per call, from its cell row. Cost is at list price (pricing.list_cost), by
+    the model that answered."""
+    return {"cost": list_cost(cell["served_model"] or cell["model"], cell["input_tokens"], cell["output_tokens"]),
+            "latency": cell["latency_ms"], "input_tokens": cell["input_tokens"], "output_tokens": cell["output_tokens"],
+            "output_chars": cell["output_chars"]}
+
+
+def compare_requests(by_request):
+    """{request: {label: cell row}} -> {candidate label: {figure: compare.compare(...)}}, each against the original
+    on the requests the candidate ran on."""
+    labels = list(dict.fromkeys(l for cells in by_request.values() for l in cells if l != "original"))
+    figs = [{l: figures(c) for l, c in cells.items()} for cells in by_request.values()]
+    return {l: {m: compare([(f[l][m], (f.get("original") or {}).get(m)) for f in figs if l in f], stat)
+                for m, stat in MEASURES.items()} for l in labels}
+
+
+def comparisons(job_ids):
+    """{job_id: compare_requests(...)} from the stored per-request rows: the only place a figure is set against the
+    original's (its fresh re-runs)."""
+    if not job_ids:
+        return {}
+    ce = _cells.c
+    with _engine().connect() as c:
+        rows = c.execute(select(ce.job_id, ce.seq, ce.label, ce.model, ce.served_model, ce.latency_ms, ce.input_tokens,
+                                ce.output_tokens, ce.output_chars).where(ce.job_id.in_(job_ids))
+                         .order_by(ce.job_id, ce.seq, ce.pos)).mappings().all()
+    by = defaultdict(lambda: defaultdict(dict))
+    for r in rows:
+        by[r["job_id"]][r["seq"]][r["label"]] = dict(r)
+    return {j: compare_requests(reqs) for j, reqs in by.items()}
+
+
 def _flags(s, base):
     """What a reader should not miss about one summary row, in plain words."""
-    from app.catalog import PRICE, canonical_model
+    from app import registry
     out = []
     if s["cut_off"]:
         out.append("%d of %d answers cut off at the output cap: its tokens are understated" % (s["cut_off"], s["runs"]))
@@ -569,7 +606,7 @@ def _flags(s, base):
     rs, brs = share(s), share(base)
     if rs is not None and brs is not None and rs - brs >= 0.1:
         out.append("reasoning is %d%% of its output, %d%% on the baseline" % (round(rs * 100), round(brs * 100)))
-    price = lambda x: PRICE.get(canonical_model(x["models"][0]) or x["models"][0]) if len(x["models"]) == 1 else None
+    price = lambda x: registry.exact_price(x["models"][0])[0] if len(x["models"]) == 1 else None
     p, bp = price(s), price(base)
     if p and bp and (s.get("cost_vs_original_pct") or 0) > 0 and p["input"] <= bp["input"] and p["output"] < bp["output"]:
         out.append("costs %+d%% per call although its price is lower" % s["cost_vs_original_pct"])

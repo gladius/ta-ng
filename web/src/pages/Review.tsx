@@ -1,21 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { get, type Result, type ResultsPage } from '../api'
-import { answerKind, change, Failed, Loading, Markdown, money, ms, Page, pct, verdictWord, vsPct } from '../ui'
+import { get, type Measure, type Result, type ResultsPage } from '../api'
+import { answerKind, change, Failed, Loading, Markdown, money, ms, Page, pct, verdictWord } from '../ui'
 
 type Run = Result['reference']['runs'][number] | Result['candidates'][number]['runs'][number]
 const mean = (xs: (number | null | undefined)[]) => {
   const v = xs.filter((x): x is number => x != null)
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null
 }
-/** One model's average call on this request: tokens, reasoning, cost, latency. */
+/** One model's average call on this request: tokens, reasoning, latency. */
 const figures = (runs: Run[]) => {
   const ok = runs.filter((x) => !x.error && x.usage)
   return {
     input: mean(ok.map((x) => x.usage!.input + x.usage!.cache_read + x.usage!.cache_write)),
     output: mean(ok.map((x) => x.usage!.output)),
     reasoning: ok.some((x) => x.usage!.reasoning != null) ? mean(ok.map((x) => x.usage!.reasoning ?? 0)) : null,
-    cost: mean(ok.map((x) => x.cost_usd)), latency: mean(ok.map((x) => x.latency_ms)),
+    latency: mean(ok.map((x) => x.latency_ms)),
   }
 }
 const n = (v: number | null) => (v == null ? '—' : Math.round(v).toLocaleString('en-US'))
@@ -56,7 +56,9 @@ export default function Review() {
   const mine = cand ? figures(cand.runs) : null
   const settings = Object.entries(r?.request?.settings ?? {})
   const to = (id: string) => `/audit/models/${jobId}/requests/${encodeURIComponent(id)}${cand ? '?cand=' + encodeURIComponent(cand.label) : ''}`
-  const vs = (v: number | null, b: number | null) => { const p = vsPct(v, b); return p == null ? null : <div><b>{p === 0 ? 'same' : change(p)}</b></div> }
+  const comp = cand ? r?.comparison?.[cand.label] : undefined    // this request's figures, as the audit compares them
+  const val = (m: Measure, side: 'candidate' | 'original', own: number | null) => comp?.[m]?.[side] ?? own
+  const vs = (m: Measure) => { const p = comp?.[m]?.pct; return p == null ? null : <div><b>{p === 0 ? 'same' : change(p)}</b></div> }
 
   return (
     <Page crumbs={[{ label: 'Agentic workloads' }, { label: 'Model audits', to: '/audit/models' }, { label: jobId, to: `/audit/models/${jobId}` }, { label: requestId }]}>
@@ -99,16 +101,16 @@ export default function Review() {
                     <tbody>
                       <tr className="base-row">
                         <td><b>{r.model}</b><div className="muted">baseline</div></td>
-                        <td className="num mono">{n(base.input)}</td><td className="num mono">{n(base.output)}</td><td className="num mono">{n(base.reasoning)}</td>
-                        <td className="num mono">{money(base.cost)}</td><td className="num mono">{ms(base.latency)}</td>
+                        <td className="num mono">{n(val('input_tokens', 'original', base.input))}</td><td className="num mono">{n(val('output_tokens', 'original', base.output))}</td><td className="num mono">{n(base.reasoning)}</td>
+                        <td className="num mono">{money(val('cost', 'original', null))}</td><td className="num mono">{ms(val('latency', 'original', base.latency))}</td>
                       </tr>
                       <tr>
                         <td><b>{cand.label}</b></td>
-                        <td className="num"><span className="mono">{n(mine.input)}</span>{vs(mine.input, base.input)}</td>
-                        <td className="num"><span className="mono">{n(mine.output)}</span>{vs(mine.output, base.output)}</td>
-                        <td className="num"><span className="mono">{n(mine.reasoning)}</span>{vs(mine.reasoning, base.reasoning)}</td>
-                        <td className="num"><span className="mono">{money(mine.cost)}</span>{vs(mine.cost, base.cost)}</td>
-                        <td className="num"><span className="mono">{ms(mine.latency)}</span>{vs(mine.latency, base.latency)}</td>
+                        <td className="num"><span className="mono">{n(val('input_tokens', 'candidate', mine.input))}</span>{vs('input_tokens')}</td>
+                        <td className="num"><span className="mono">{n(val('output_tokens', 'candidate', mine.output))}</span>{vs('output_tokens')}</td>
+                        <td className="num"><span className="mono">{n(mine.reasoning)}</span></td>
+                        <td className="num"><span className="mono">{money(val('cost', 'candidate', null))}</span>{vs('cost')}</td>
+                        <td className="num"><span className="mono">{ms(val('latency', 'candidate', mine.latency))}</span>{vs('latency')}</td>
                       </tr>
                     </tbody>
                   </table>
