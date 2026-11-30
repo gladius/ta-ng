@@ -5,7 +5,7 @@
 // What the deployment puts in front of every path (empty by default), taken from the build's base path.
 export const PREFIX = import.meta.env.BASE_URL.replace(/\/app\/$/, '')
 
-export type Verdict = 'within' | 'outside' | 'unverified' | 'not_judged'
+export type Verdict = 'within' | 'outside' | 'unverified' | 'not_judged' | 'same_model'
 export type Answers = { match: number; acceptable: number; drift: number; unclear: number }
 
 /** A candidate against the original on the requests both have the figure for; pct null (with a note) when withheld. */
@@ -29,6 +29,7 @@ export type LabelSummary = {
   within: number
   outside: number
   unverified: number
+  same_model?: number
   avg_fit_rate?: number | null
   avg_consistency?: number | null
   avg_latency_ms: number | null

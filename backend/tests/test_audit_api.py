@@ -667,3 +667,27 @@ def test_a_rebuilt_rerun_never_drops_the_media_it_carries(monkeypatch):
              "media": {"image": 1}}
     with pytest.raises(ValueError, match="carries 1 image, which a re-run rebuilt from its text cannot send"):
         audit.replay(trace, "gpt-5.4")
+
+
+def test_a_same_model_request_is_counted_apart_and_in_no_rate(client, monkeypatch):
+    from validation import engine
+    run = lambda trace, model: {"output": "ok", "usage": {"input": 10, "output": 2, "cache_read": 0, "cache_write": 0},
+                                "latency_ms": 5, "model": model, "stop_reason": "stop", "degraded": False}
+    monkeypatch.setattr(engine.judges, "fit", lambda ref, cand, req, spec: (True, "same", 0.0))
+    monkeypatch.setattr(engine.judges, "coherence", lambda req, outs, spec: {
+        "agree": len(outs), "of": len(outs), "divergent": set(), "reasons": {}, "cost_usd": 0.0})
+    monkeypatch.setattr(jobs, "validate_many", lambda items, spec: engine.validate_many(items, spec, run))
+    own = dict(_item(3, candidates=(("new", "gpt-5.4-mini"),)))
+    own["request"] = dict(own["request"], model="gpt-5.4-mini")          # this one was answered by the candidate itself
+    job_id = _post(client, {"items": [_item(1, candidates=(("new", "gpt-5.4-mini"),)),
+                                      _item(2, candidates=(("new", "gpt-5.4-mini"),)), own]})
+    _work()
+    from app.web import public as v
+    got = client.get("/api/audit/models/" + job_id).json()
+    assert v.Status.model_validate(got).verdicts[""]["new"].verdict == "passes"     # on the 2 requests compared
+    by = {s["label"]: s for s in got["summary"]}
+    assert (by["new"]["requests"], by["new"]["within"], by["new"]["same_model"], by["new"]["within_rate"]) == (3, 2, 1, 1.0)
+    assert by["new"]["comparison"]["cost"]["requests"] == 2                # the same-model request isn't compared
+    assert client.get("/api/audit/models/%s/results?show=problems" % job_id).json()["total"] == 0
+    one = client.get("/api/audit/models/%s/results/req-3" % job_id).json()
+    assert one["candidates"][0]["verdict"] == "same_model" and one["comparison"]["new"]["cost"]["requests"] == 0

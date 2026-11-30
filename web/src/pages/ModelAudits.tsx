@@ -6,7 +6,7 @@ import { get, type JobStatus } from '../api'
 import { usecaseName } from '../cache'
 import { count, Failed, Loading, money, Page, when } from '../ui'
 
-export type Verdict = { requests: number; within: number; outside: number; unverified: number; pass_rate: number; cost_vs_original_pct: number | null; latency_vs_original_pct: number | null; fit_rate: number | null; verdict: 'passes' | 'drifts' | 'not verified' }
+export type Verdict = { requests: number; within: number; outside: number; unverified: number; pass_rate: number; cost_vs_original_pct: number | null; latency_vs_original_pct: number | null; fit_rate: number | null; same_model?: number; verdict: 'passes' | 'drifts' | 'not verified' | 'not judged' | 'same model' }
 export type Audit = Omit<JobStatus, 'status' | 'spec'> & {
   status: 'sampling' | 'queued' | 'running' | 'done' | 'stopped' | 'failed'
   trigger: string; scope: 'usecase' | 'site' | 'requests'; usecase: string | null; site: string | null; strategy: string; models: string[]
@@ -28,7 +28,7 @@ const THINKING: Record<string, Record<string, unknown>> = {
 }
 
 export function VerdictChip({ v }: { v: Verdict }) {
-  return <span className={'chip ' + (v.verdict === 'passes' ? 'cause-ok' : v.verdict === 'drifts' ? 'cause-dynamic_first' : '')}>{v.verdict} · {v.within} of {v.requests}</span>
+  return <span className={'chip ' + (v.verdict === 'passes' ? 'cause-ok' : v.verdict === 'drifts' ? 'cause-dynamic_first' : '')}>{v.verdict}{v.verdict !== 'same model' && ` · ${v.within} of ${v.requests - (v.same_model ?? 0)}`}</span>
 }
 
 type Served = { models: { model: string; available: boolean; provider: string; tier: string | null; open_weight: boolean }[] }

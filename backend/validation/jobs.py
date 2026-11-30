@@ -204,10 +204,11 @@ def _where(job_id, show="all", label=None, verdict=None, q=""):
     if label or verdict:
         w.append(candidate(*([ce.label == label] if label else []), *([ce.verdict == verdict] if verdict else [])))
     if show == "problems":
-        w.append(candidate(ce.verdict.not_in(("within", "not_judged"))))
+        w.append(candidate(ce.verdict.not_in(("within", "not_judged", "same_model"))))
     elif show == "split":
         w.append(select(func.count(func.distinct(ce.verdict))).where(
-            ce.job_id == it.job_id, ce.seq == it.seq, ce.label != "original").scalar_subquery() > 1)
+            ce.job_id == it.job_id, ce.seq == it.seq, ce.label != "original",
+            ce.verdict != "same_model").scalar_subquery() > 1)
     return w
 
 
@@ -508,6 +509,7 @@ def summaries(job_ids):
     ce = _cells.c
     with _engine().connect() as c:
         agg = c.execute(select(ce.job_id, ce.label, func.count(), *_verdicts(ce),
+                               func.sum(case((ce.verdict == "same_model", 1), else_=0)),
                                func.avg(case((ce.runs > 0, ce.kept * 1.0 / ce.runs))),
                                func.avg(ce.latency_ms), func.avg(ce.cost_usd),
                                *[func.avg(getattr(ce, k)) for k in TOKENS], func.sum(ce.cut_off), func.sum(ce.runs), func.sum(ce.degraded),
@@ -520,7 +522,7 @@ def summaries(job_ids):
                                               .distinct().order_by(ce.job_id, ce.label, ce.model)):
             models[(job_id, label)].append(model)
     out = defaultdict(list)
-    for job_id, label, n, within, outside, unverified, fit, lat, cost, *rest in agg:
+    for job_id, label, n, within, outside, unverified, same, fit, lat, cost, *rest in agg:
         tokens, (cut, runs, degraded, rsum, measured), answers = (rest[:len(TOKENS)], rest[len(TOKENS):len(TOKENS) + 5],
                                                                   rest[len(TOKENS) + 5:])
         tokens = list(tokens)                           # reasoning over every measured request, like output: a request
@@ -535,6 +537,7 @@ def summaries(job_ids):
                             "answers": None if label == "original" or all(a is None for a in answers) else
                             dict(zip(ANSWERS, (int(a or 0) for a in answers))),
                             "within": int(within or 0), "outside": int(outside or 0), "unverified": int(unverified or 0),
+                            "same_model": int(same or 0),
                             "avg_consistency" if label == "original" else "avg_fit_rate": _num(fit, 3),
                             "avg_latency_ms": None if lat is None else round(float(lat)), "avg_cost_usd": _num(cost, 6)})
     comps = comparisons(job_ids)
@@ -543,7 +546,8 @@ def summaries(job_ids):
         for s in rows:
             if s["label"] == "original":
                 continue
-            s["within_rate"] = round(s["within"] / s["requests"], 3) if s["requests"] else None
+            ran = s["requests"] - s["same_model"]               # a same-model request is in no rate
+            s["within_rate"] = round(s["within"] / ran, 3) if ran else None
             s["comparison"] = comps.get(job_id, {}).get(s["label"])
             for m, pct in (("cost", "cost_vs_original_pct"), ("latency", "latency_vs_original_pct"),
                            ("output_tokens", "output_tokens_vs_original_pct")):
@@ -565,7 +569,7 @@ def compare_requests(by_request):
     """{request: {label: cell row}} -> {candidate label: {figure: compare.compare(...)}}, each against the original
     on the requests the candidate ran on."""
     labels = list(dict.fromkeys(l for cells in by_request.values() for l in cells if l != "original"))
-    figs = [{l: figures(c) for l, c in cells.items()} for cells in by_request.values()]
+    figs = [{l: figures(c) for l, c in cells.items() if c.get("verdict") != "same_model"} for cells in by_request.values()]
     return {l: {m: compare([(f[l][m], (f.get("original") or {}).get(m)) for f in figs if l in f], stat)
                 for m, stat in MEASURES.items()} for l in labels}
 
@@ -578,7 +582,7 @@ def comparisons(job_ids):
     ce = _cells.c
     with _engine().connect() as c:
         rows = c.execute(select(ce.job_id, ce.seq, ce.label, ce.model, ce.served_model, ce.latency_ms, ce.input_tokens,
-                                ce.output_tokens, ce.output_chars).where(ce.job_id.in_(job_ids))
+                                ce.output_tokens, ce.output_chars, ce.verdict).where(ce.job_id.in_(job_ids))
                          .order_by(ce.job_id, ce.seq, ce.pos)).mappings().all()
     by = defaultdict(lambda: defaultdict(dict))
     for r in rows:
@@ -618,7 +622,8 @@ def routing(job_id):
     ce = _cells.c
     with _engine().connect() as c:
         rows = c.execute(select(ce.label, ce.served_model, func.count(), *_verdicts(ce))
-                         .where(ce.job_id == job_id, ce.label != "original").group_by(ce.label, ce.served_model)
+                         .where(ce.job_id == job_id, ce.label != "original", ce.verdict != "same_model")
+                         .group_by(ce.label, ce.served_model)
                          .order_by(func.min(ce.pos), ce.label, func.count().desc())).all()
     by = defaultdict(list)
     for label, served, n, within, outside, unverified in rows:

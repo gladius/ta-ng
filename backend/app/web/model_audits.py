@@ -354,7 +354,7 @@ def download_csv(audit_id: str):
             continue
         w.writerow([row["item_id"], orig["model"], "%s/%s" % ("?" if orig["kept"] is None else orig["kept"], orig["runs"]),
                     ms(orig["latency_ms"]), orig["cost_usd"], row["label"], row["model"], row["served_model"],
-                    row["verdict"], "" if row["verdict"] == "not_judged" else "%d/%d" % (row["kept"], row["runs"]),
+                    row["verdict"], "" if row["verdict"] in ("not_judged", "same_model") else "%d/%d" % (row["kept"], row["runs"]),
                     round(row["kept"] / row["runs"], 3) if row["runs"] and row["verdict"] != "not_judged" else None, ms(row["latency_ms"]),
                     row["cost_usd"], row["reason"], row["judge_reason"] or "",
                     *(row.get(k) for k in ("match", "acceptable", "drift", "unclear")),

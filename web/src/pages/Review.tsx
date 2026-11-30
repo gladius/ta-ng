@@ -42,7 +42,7 @@ export default function Review() {
   })
   const r = one.data
   const cand = r?.candidates.find((c) => c.label === params.get('cand')) ?? r?.candidates[0]
-  const judged = cand?.verdict !== 'not_judged'
+  const judged = cand?.verdict !== 'not_judged' && cand?.verdict !== 'same_model'
   const go = (patch: Record<string, string>) => setParams({ ...Object.fromEntries(params), ...patch })
   const firstOdd = cand && judged ? Math.max(0, cand.runs.findIndex((a) => kind(a) !== 'match')) : 0
   const picked = Number(params.get('answer') ?? firstOdd)
@@ -80,21 +80,21 @@ export default function Review() {
                 <div className="seg" role="group" aria-label="Candidate">
                   {r.candidates.map((c) => (
                     <button key={c.label} type="button" aria-pressed={c.label === cand.label} onClick={() => setParams({ cand: c.label })}>
-                      {c.label} · {c.verdict !== 'not_judged' && pct(c.fit_rate)} {verdictWord[c.verdict]}
+                      {c.label} · {c.verdict !== 'not_judged' && c.verdict !== 'same_model' && pct(c.fit_rate)} {verdictWord[c.verdict]}
                     </button>
                   ))}
                 </div>
               </div>
               <p className={'verdict v-' + cand.verdict}>
                 <b>{cand.label} {verdictWord[cand.verdict]}{cand.verdict === 'within' || cand.verdict === 'outside' ? `: ${cand.kept} of ${cand.of} answers fit.` : '.'}</b>{' '}
-                {cand.verdict === 'unverified' ? cand.reason : judged && cand.judge_reason}
+                {cand.verdict === 'unverified' || cand.verdict === 'same_model' ? cand.reason : judged && cand.judge_reason}
                 {judged && r.reference.agree != null && <div className="muted">{r.model} gave the same answer {r.reference.agree} of {r.reference.of} times.</div>}
               </p>
               {judged && logged && !logged.agrees && (
                 <p className="verdict"><b>The re-runs do not reproduce the logged answer.</b> {logged.reason}</p>
               )}
 
-              <section className="panel">
+              {cand.verdict !== 'same_model' && <section className="panel">
                 <div className="scroll">
                   <table className="grid">
                     <thead><tr><th>Average per call, this request</th><th className="num">Input tokens</th><th className="num">Output tokens</th><th className="num">of which reasoning</th><th className="num">Cost</th><th className="num">Latency</th></tr></thead>
@@ -115,7 +115,7 @@ export default function Review() {
                     </tbody>
                   </table>
                 </div>
-              </section>
+              </section>}
 
               {r.request && (
                 <section className="block">

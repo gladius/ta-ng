@@ -115,7 +115,7 @@ class _Out(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-Verdict = Literal["within", "outside", "unverified", "not_judged"]
+Verdict = Literal["within", "outside", "unverified", "not_judged", "same_model"]
 
 
 class Started(_Out):
@@ -150,11 +150,12 @@ class Verdict_(_Out):
     within: int
     outside: int
     unverified: int
-    pass_rate: float
+    same_model: int = Field(default=0, description="Requests whose original is this very model: not run, in no rate")
+    pass_rate: float = Field(description="within / the requests compared (same_model ones left out)")
     cost_vs_original_pct: Optional[int]
     latency_vs_original_pct: Optional[int]
     fit_rate: Optional[float]
-    verdict: Literal["passes", "drifts", "not verified", "not judged"]
+    verdict: Literal["passes", "drifts", "not verified", "not judged", "same model"]
 
 
 class Sample(_Out):
@@ -242,11 +243,13 @@ class LabelSummary(_Out):
     within: int = Field(description="Requests that pass")
     outside: int = Field(description="Requests that drift")
     unverified: int = Field(description="Requests that could not be judged")
+    same_model: int = Field(default=0, description="Candidates: requests whose original is this very model, with "
+                                                   "no settings of its own: not run, left out of every rate and figure")
     avg_fit_rate: Optional[float] = Field(default=None, description="Candidates: share of answers that fit, averaged")
     avg_consistency: Optional[float] = Field(default=None, description="Original: how often its own answers agree")
     avg_latency_ms: Optional[int]
     avg_cost_usd: Optional[float] = Field(description="Per call, over the same requests as the original's")
-    within_rate: Optional[float] = Field(default=None, description="Candidates: within / requests")
+    within_rate: Optional[float] = Field(default=None, description="Candidates: within / (requests - same_model)")
     cost_vs_original_pct: Optional[int] = Field(default=None, description="Candidates: -72 means 72% cheaper; "
                                                 "comparison.cost's percentage (tokens at list price, the same requests)")
     latency_vs_original_pct: Optional[int] = Field(default=None, description="Candidates: -31 means 31% faster; "

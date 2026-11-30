@@ -18,7 +18,7 @@ def compare(pairs, stat=mean):
     both = [(c, o) for c, o in pairs if c is not None and o is not None]
     out = {"requests": len(pairs), "compared": len(both), "candidate": None, "original": None, "pct": None, "note": None}
     if not both:
-        out["note"] = "no request has this figure on both sides"
+        out["note"] = "no request has this figure on both sides" if pairs else None
         return out
     c, o = stat([x for x, _ in both]), stat([y for _, y in both])
     out["candidate"], out["original"] = round(float(c), 9), round(float(o), 9)

@@ -40,7 +40,7 @@ export function Status({ status }: { status: Job['status'] }) {
 }
 
 /** The words people read; the API keeps within / outside / unverified. */
-export const verdictWord: Record<Verdict, string> = { within: 'passes', outside: 'drifts', unverified: 'not verified', not_judged: 'measured' }
+export const verdictWord: Record<Verdict, string> = { within: 'passes', outside: 'drifts', unverified: 'not verified', not_judged: 'measured', same_model: 'same model' }
 
 export const money = (v: number | null | undefined, digits = 5) =>
   v == null ? '—' : '$' + v.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })

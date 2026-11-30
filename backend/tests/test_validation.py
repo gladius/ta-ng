@@ -586,3 +586,21 @@ def test_cost_is_compared_at_list_price_and_priced_by_exact_name_only(monkeypatc
     assert cost_of("eu-sonnet", usage) == round((100 * 3 + 900 * 0.3 + 50 * 15) / 1e6, 9)      # billed: the cache read cheap
     assert list_cost("eu-sonnet", 1000, 50) == round((1000 * 3 + 50 * 15) / 1e6, 9)             # compared: all input at list
     assert list_cost("free-model", 1000, 50) is None and list_cost("eu-sonnet", None, 50) is None
+
+
+def test_a_candidate_that_is_the_original_is_not_run_or_compared(monkeypatch):
+    _judges(monkeypatch)
+    sent = []
+    run = lambda trace, model: (sent.append(model), _run(trace, model))[1]
+    mixed = Item(id="a", request=_trace(), model="claude-sonnet-5", recorded="x",
+                 candidates=[Candidate("sonnet", "claude-sonnet-5"), Candidate("haiku", "claude-haiku-4-5"),
+                             Candidate("sonnet low", "claude-sonnet-5", {"reasoning_effort": "low"})])
+    alone = Item(id="b", request=_trace(), model="claude-sonnet-5", recorded="x",
+                 candidates=[Candidate("sonnet", "claude-sonnet-5")])
+    a, b = validate_many([mixed, alone], Spec(), run)
+    same, haiku, low = a["candidates"]
+    assert (same["verdict"], same["of"], same["runs"], same["fit_rate"]) == ("same_model", 0, [], None)
+    assert same["reason"] == "the candidate is the original's own model (claude-sonnet-5): not compared, nothing was run"
+    assert haiku["verdict"] == low["verdict"] == "within"              # its own settings make it another candidate
+    assert sent.count("claude-sonnet-5") == 4 + 3 and sent.count("claude-haiku-4-5") == 3   # 4 re-runs + "sonnet low"
+    assert b["candidates"][0]["verdict"] == "same_model" and len(b["reference"]["runs"]) == 1 and b["spend_usd"] == 0

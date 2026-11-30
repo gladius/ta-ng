@@ -53,10 +53,11 @@ export default function Batch() {
   const j = job.data
   const base = j.summary.find((s) => s.label === 'original')
   const cands = candidates(j.summary)
+  const compared = cands.filter((s) => s.requests > (s.same_model ?? 0))   // one that is the baseline everywhere has no figures
   const baseModel = base?.models.length === 1 ? base.models[0] : null      // one model behind every request: name it
   const vs = baseModel ?? 'original'
   const n = (v?: number | null) => (v == null ? '—' : Math.round(v).toLocaleString())
-  const first = cands.find((s) => s.comparison)?.comparison           // the original's figures, as compared
+  const first = compared.find((s) => s.comparison)?.comparison           // the original's figures, as compared
   /** A label's figure as compared: the candidate's own, or the original's over the same requests. */
   const fig = (s: LabelSummary, m: Measure, avg?: number | null) =>
     (s === base ? first?.[m]?.original : s.comparison?.[m]?.candidate) ?? avg ?? null
@@ -99,14 +100,16 @@ export default function Batch() {
       {cands.length > 0 && (
         <section className="panel lines">
           {cands.map((s) => {
-            const tone = !judged || s.judged === false ? null : s.outside > 0 ? 'outside' : s.within === s.requests ? 'within' : 'unverified'
+            const ran = s.requests - (s.same_model ?? 0)                // a same-model request is not compared
+            const tone = !judged || s.judged === false || !ran ? null : s.outside > 0 ? 'outside' : s.within === ran ? 'within' : 'unverified'
             return (
               <div key={s.label} className="line">
                 <b>{s.label}</b>
                 {tone ? (
-                  <span><i className={'dot d-' + tone} /> matches {vs} on <b>{s.within} of {s.requests}</b> requests
-                    {s.outside > 0 && <> · <b>{s.outside}</b> drift</>}{s.unverified > 0 && <> · {s.unverified} not verified</>}</span>
-                ) : <span className="muted">answers not judged</span>}
+                  <span><i className={'dot d-' + tone} /> matches {vs} on <b>{s.within} of {ran}</b> requests
+                    {s.outside > 0 && <> · <b>{s.outside}</b> drift</>}{s.unverified > 0 && <> · {s.unverified} not verified</>}
+                    {!!s.same_model && <span className="muted"> · {s.same_model} same model, not compared</span>}</span>
+                ) : <span className="muted">{ran ? 'answers not judged' : 'same model as the baseline on every request, not compared'}</span>}
                 {fact('output tokens', s.output_tokens_vs_original_pct)}{fact('cost', s.cost_vs_original_pct)}{fact('latency', s.latency_vs_original_pct)}
                 {!!s.flags?.length && <ul className="flags">{s.flags.map((f) => <li key={f}>{f}</li>)}</ul>}
               </div>
@@ -116,7 +119,7 @@ export default function Batch() {
         </section>
       )}
 
-      {base && cands.length > 0 && (
+      {base && compared.length > 0 && (
         <section className="panel">
           <div className="panel-head">
             <h2>Comparison{whole && <span className="muted"> · {count(base.requests, 'request')}, each answered once</span>}</h2>
@@ -137,7 +140,7 @@ export default function Batch() {
                 <th className="num">Latency</th>
               </tr></thead>
               <tbody>
-                {[base, ...cands].map((s) => {
+                {[base, ...compared].map((s) => {
                   const isBase = s === base
                   const cell = (m: Measure, shown: string) => (
                     <td className="num nowrap"><span className="mono">{shown}</span>{!isBase && delta(s.comparison?.[m])}</td>
@@ -168,12 +171,12 @@ export default function Batch() {
         </section>
       )}
 
-      {base && cands.length > 0 && (
+      {base && compared.length > 0 && MEASURES.some(([, k]) => fig(base, k) != null) && (
         <section className="panel">
           <div className="panel-head"><h2>Against {vs}</h2><span className="tick-note"><i />{vs}</span></div>
           <div className="charts">
             {MEASURES.filter(([, k]) => fig(base, k) != null).map(([name, k]) => {
-              const rows = [base, ...cands]
+              const rows = [base, ...compared]
               const max = Math.max(...rows.map((s) => fig(s, k) ?? 0)) || 1
               return (
                 <div key={k}>
@@ -270,7 +273,7 @@ export default function Batch() {
                         return (
                           <td key={s.label}>
                             {c ? (
-                              <Link className={'cell v-' + c.verdict} to={`${url}?cand=${encodeURIComponent(c.label)}`} title={[judged && `${verdictWord[c.verdict]}: ${c.kept} of ${c.of} answers fit`, c.judge_reason || c.reason].filter(Boolean).join(' · ')}>
+                              <Link className={'cell v-' + c.verdict} to={`${url}?cand=${encodeURIComponent(c.label)}`} title={[judged && c.verdict !== 'same_model' && `${verdictWord[c.verdict]}: ${c.kept} of ${c.of} answers fit`, c.judge_reason || c.reason].filter(Boolean).join(' · ')}>
                                 {c.verdict === 'within' || c.verdict === 'outside' ? <><i className={'dot d-' + c.verdict} role="img" aria-label={verdictWord[c.verdict]} /><span className="mono">{pct(c.fit_rate)}</span></> : verdictWord[c.verdict]}
                               </Link>
                             ) : <span className="muted">—</span>}

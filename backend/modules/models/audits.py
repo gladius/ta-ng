@@ -364,7 +364,7 @@ def _verdicts(audit):
     latency_vs_original_pct, consistency}}} from the job's results, by the samples' ids."""
     site_of = {s["id"]: st for st, ss in audit["samples"].items() for s in ss}
     agg = defaultdict(lambda: defaultdict(lambda: {"requests": 0, "within": 0, "outside": 0, "unverified": 0,
-                                                   "not_judged": 0, "fit": []}))
+                                                   "not_judged": 0, "same_model": 0, "fit": []}))
     cells = defaultdict(dict)                              # {site: {request: {label: cell row}}}, for the comparison
     for n, r in enumerate(jobs.results(audit["job_id"])):
         st = site_of.get(r["id"])
@@ -382,14 +382,15 @@ def _verdicts(audit):
         out[st] = {}
         comp = jobs.compare_requests(cells[st])
         for cand, a in by.items():
-            n = a["requests"] or 1
+            ran = a["requests"] - a["same_model"]           # a same-model request is in no rate and no verdict
             pct = lambda m: ((comp.get(cand) or {}).get(m) or {}).get("pct")
             out[st][cand] = {"requests": a["requests"], "within": a["within"], "outside": a["outside"], "unverified": a["unverified"],
-                             "pass_rate": round(a["within"] / n, 3), "cost_vs_original_pct": pct("cost"),
+                             "same_model": a["same_model"],
+                             "pass_rate": round(a["within"] / (ran or 1), 3), "cost_vs_original_pct": pct("cost"),
                              "latency_vs_original_pct": pct("latency"),
                              "fit_rate": round(sum(a["fit"]) / len(a["fit"]), 3) if a["fit"] else None,
-                             "verdict": "not judged" if a["not_judged"] == a["requests"] else
-                                        "passes" if a["within"] == a["requests"] else "drifts" if a["outside"] else "not verified"}
+                             "verdict": "same model" if not ran else "not judged" if a["not_judged"] == ran else
+                                        "passes" if a["within"] == ran else "drifts" if a["outside"] else "not verified"}
     return out
 
 

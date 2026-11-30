@@ -152,17 +152,28 @@ def _ok(votes, copy):
     return copy or (len(decided) * 2 > len(votes) and sum(1 for k in decided if k) * 2 > len(decided))
 
 
+def same_model(item, cand):
+    """The candidate IS the original: its model by the same name, with no settings of its own. Nothing to compare."""
+    return cand.model == item.model and not cand.settings
+
+
 def validate_many(items, spec, run=None):
     """[Item] -> [result]. Pools across all items, every model call then every judge call, `max_parallel` wide. Each
-    candidate answers `first_runs` times; only when one of those isn't a pass does it answer up to `candidate_runs`."""
+    candidate answers `first_runs` times; only when one of those isn't a pass does it answer up to `candidate_runs`.
+    A candidate that is the original's own model (same_model) is not run; when every candidate of a request is, the
+    original isn't re-run either."""
     if run is None:
         run = (lambda t, m: _default_run(t, m, spec.max_output_tokens)) if spec.max_output_tokens else _default_run
     first = min(spec.first_runs, spec.candidate_runs)
     calls = []                                                  # (item index, "ref" | candidate index, model)
+    idle = {i for i, it in enumerate(items) if it.candidates and all(same_model(it, c) for c in it.candidates)}
     for i, it in enumerate(items):
+        if i in idle:
+            continue
         calls += [(i, "ref", it.model)] * (spec.reference_runs + (0 if it.recorded else 1))
         for c, cand in enumerate(it.candidates):
-            calls += [(i, c, cand.model)] * first
+            if not same_model(it, cand):
+                calls += [(i, c, cand.model)] * first
     runs = defaultdict(list)
     # all at once, as production would send them: no order of ours gives one model's re-runs a cache discount
     def sent(i, who):
@@ -188,7 +199,7 @@ def validate_many(items, spec, run=None):
     for i, it in enumerate(items):
         for c in range(len(it.candidates)):
             note_copies(i, c, 0)
-    jobs = [("coh", i, None, None) for i in range(len(items)) if ref_ok[i]] if spec.judge else []
+    jobs = [("coh", i, None, None) for i in range(len(items)) if ref_ok[i] and i not in idle] if spec.judge else []
     jobs += [job for i, it in enumerate(items) if ref_ok[i] and spec.judge
              for c in range(len(it.candidates)) for job in fit_jobs(i, c, 0)]
 
@@ -242,6 +253,13 @@ def validate_many(items, spec, run=None):
         spend = sum((r["cost_usd"] or 0) for r in ref if not r.get("recorded")) + coh["cost_usd"]
         cands = []
         for c, cand in enumerate(it.candidates):
+            if same_model(it, cand):
+                cands.append({"label": cand.label, "model": cand.model, "settings": None, "kept": 0, "of": 0,
+                              "answers": {k: 0 for k in ANSWERS}, "fit_rate": None, "verdict": "same_model",
+                              "reason": "the candidate is the original's own model (%s): not compared, nothing was "
+                                        "run" % cand.model, "runs": [], "judge_reason": "", "latency_ms": None,
+                              "cost_usd": None})
+                continue
             cruns, rows, kept = runs[(i, c)], [], 0
             unjudged = None
             for j, r in enumerate(cruns):
