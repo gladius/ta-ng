@@ -4,6 +4,8 @@ fit        does ONE candidate output belong to the reference set: equivalent, a 
            drift? One call, and when it isn't a pass `votes` in all, the majority deciding (engine); an unsure vote
            abstains.
 coherence  how many of the reference outputs agree with each other — the bar a candidate is held to.
+quality    is ONE answer acceptable on its own merits: used, when the original's answers differ, on the original's
+           answers and the candidate's alike (engine, spec.quality_judge).
 
 A verdict is the first line that STARTS with the verdict word, case-sensitive; prose that merely contains one is not a
 verdict. A reply with no readable verdict is never read as a pass: fit -> an abstaining vote, coherence -> unknown.
@@ -62,6 +64,25 @@ COHERENCE_TEMPLATE = (
 )
 
 
+# When the original's own answers differ (below the coherence floor) there is no shared behaviour to hold a candidate
+# to: each answer, the original's and the candidate's, is judged on its own merits instead, and the candidate is held
+# to the original's own acceptable rate.
+QUALITY_SYSTEM = (
+    "You judge ONE answer a model gave to a request, on its own merits. Several different answers can each be "
+    "acceptable: do not mark one down for choosing differently among valid options, examples, wording, order, "
+    "length or level of detail.\n"
+    "ACCEPTABLE - it does what the request asks: follows its instructions and the format it asks for, answers what was "
+    "asked, and states nothing specific (about a person, customer, organisation, policy, product, number, or what a "
+    "system does or stores) that the request does not support.\n"
+    "UNACCEPTABLE - any of: breaks or ignores an instruction in the request; answers something else; uses a format or "
+    "language the request rules out; refuses without a reason the request gives; states a specific claim the request "
+    "does not support, even if it sounds plausible; contradicts the request or a tool result in it.\n"
+    "UNSURE - what you were given is not enough to tell.\n"
+    "Reply with ONE line only: the category, then ' - ', then a <=15-word reason naming the specific problem, or what "
+    "it does that the request asks."
+)
+QUALITY_TEMPLATE = "REQUEST:\n%s\n\nANSWER:\n%s"
+
 _CATEGORY = {"EQUIVALENT": True, "VARIATION": True, "KEPT": True, "DRIFT": False, "BROKE": False, "UNSURE": None}
 
 
@@ -78,6 +99,19 @@ def parse_fit(raw):
     reason = tail[:240] or {True: "matches the set", False: "differs from the set", None: "the judge is unsure"}[kept]
     shown = {"VARIATION": "acceptable", "UNSURE": "unclear"}.get(word)
     return kept, ("%s: %s" % (shown, reason) if shown else reason)
+
+
+def parse_quality(raw):
+    """-> (acceptable, reason): True, False, or None when the judge is unsure or gave no verdict (an abstention, never
+    a pass). Lenient about a 'Verdict:' prefix or markdown around the word, strict that a line STARTS with it."""
+    m = re.search(r"^\W*(?:[Vv]erdict\W*)?(UNACCEPTABLE|ACCEPTABLE|UNSURE)\b", raw or "", flags=re.M)
+    if not m:
+        return None, "no verdict in the judge's reply"
+    word = m.group(1)
+    tail = raw[m.end():].split("\n", 1)[0].strip(" \t:.-–—*_`|")
+    kept = {"ACCEPTABLE": True, "UNACCEPTABLE": False, "UNSURE": None}[word]
+    reason = tail[:240] or {True: "acceptable", False: "not acceptable", None: "the judge is unsure"}[kept]
+    return kept, ("unclear: %s" % reason if kept is None else reason)
 
 
 def parse_coherence(raw, total):
@@ -119,6 +153,13 @@ def fit(reference, candidate, request, spec):
         user = request.split("USER:")[-1] if "USER:" in request else request
         debugcap.record_judge({"model": spec.judge_model, "raw": raw[:800], "kept": kept, "reason": reason,
                                "input": user.strip()[:300], "candidate": (candidate or "").strip()[:400]})
+    return kept, reason, cost
+
+
+def quality(request, answer, spec):
+    """-> (acceptable, reason, judge_cost_usd): is `answer` an acceptable answer to `request`, on its own merits?"""
+    raw, cost = _complete(spec, QUALITY_SYSTEM, [{"role": "user", "content": QUALITY_TEMPLATE % (request, answer or "")}])
+    kept, reason = parse_quality(raw)
     return kept, reason, cost
 
 

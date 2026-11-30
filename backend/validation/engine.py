@@ -146,6 +146,27 @@ def _verdict(kept, nruns, failed, coh, spec):
     return "outside", "less consistent than the original " + rates
 
 
+MIN_JUDGED = 3              # of the original's answers judged on quality, fewer than this certifies nothing
+
+
+def _quality_verdict(kept, rows, failed, ref_q, spec):
+    """The verdict when the original's own answers differ: the candidate's acceptable rate against the original's."""
+    if failed:
+        return "unverified", "%d of %d candidate calls failed" % (failed, len(rows))
+    orig = [k for k, _, _ in ref_q if k is not None]
+    if len(orig) < MIN_JUDGED:
+        return "unverified", ("the original's answers differ, and only %d of them could be judged on their own "
+                              "merits" % len(orig))
+    mine = [x["kept"] for x in rows if x["category"] != "unclear"]
+    if not mine:
+        return "unverified", "none of the candidate's answers could be judged on their own merits"
+    orig_rate, rate = sum(orig) / len(orig), sum(mine) / len(mine)
+    rates = "(%d/%d acceptable vs original %d/%d)" % (sum(mine), len(mine), sum(orig), len(orig))
+    if rate + 1e-9 >= orig_rate - spec.margin:
+        return "within", "the original's answers differ; judged on their own merits, as acceptable as the original's " + rates
+    return "outside", "the original's answers differ; judged on their own merits, less often acceptable " + rates
+
+
 def _ok(votes, copy):
     """Whether a candidate run is kept: an exact copy of an original answer, or a majority of the decided votes."""
     decided = [k for k, _, _ in votes if k is not None]
@@ -200,8 +221,8 @@ def validate_many(items, spec, run=None):
         for c in range(len(it.candidates)):
             note_copies(i, c, 0)
     jobs = [("coh", i, None, None) for i in range(len(items)) if ref_ok[i] and i not in idle] if spec.judge else []
-    jobs += [job for i, it in enumerate(items) if ref_ok[i] and spec.judge
-             for c in range(len(it.candidates)) for job in fit_jobs(i, c, 0)]
+    fits = [job for i, it in enumerate(items) if ref_ok[i] and spec.judge
+            for c in range(len(it.candidates)) for job in fit_jobs(i, c, 0)]
 
     def judge(job):
         from app.services.llm_client import Refused, Unreachable
@@ -210,6 +231,10 @@ def validate_many(items, spec, run=None):
         try:
             if kind == "coh":
                 return judges.coherence(reqs[i], ref_out, spec)
+            if kind == "qref":
+                return judges.quality(reqs[i], ref_out[j], spec)
+            if kind == "qual":
+                return judges.quality(reqs[i], runs[(i, c)][j]["output"], spec)
             return judges.fit(ref_out, runs[(i, c)][j]["output"], reqs[i], spec)
         except (Unreachable, Refused):
             raise
@@ -229,10 +254,25 @@ def validate_many(items, spec, run=None):
         more = [job for job in jobs if job[0] == "fit" and verdicts[job][0][0] is not True for _ in range(spec.votes - 1)]
         for job, v in zip(more, _pmap(judge, more, spec.max_parallel)):    # not a pass: more votes, majority decides
             verdicts[job].append(v)
+    unstable = set()                                            # judged on quality: the original's answers differ
+    if spec.quality_judge:
+        judge_all(jobs)                                         # coherence first: it decides which way each is judged
+        for i in range(len(items)):
+            coh = (verdicts.get(("coh", i, None, None)) or [{}])[0]
+            if coh.get("agree") is not None and coh["agree"] / coh["of"] < spec.coherence_floor - 1e-9:
+                unstable.add(i)
+        jobs = [job for job in fits if job[1] not in unstable]
+        for i in sorted(unstable):
+            jobs += [("qref", i, None, n) for n, r in enumerate(reference[i]) if not r.get("error")]
+            jobs += [("qual", i, c, j) for c in range(len(items[i].candidates))
+                     for j, r in enumerate(runs[(i, c)]) if not r.get("error")]
+    else:
+        jobs += fits
     judge_all(jobs)
 
     # a candidate that didn't pass every first run answers again, up to candidate_runs, and those are judged too
-    extra = [(i, c, cand.model) for i, it in enumerate(items) if ref_ok[i] for c, cand in enumerate(it.candidates)
+    extra = [(i, c, cand.model) for i, it in enumerate(items) if ref_ok[i] and i not in unstable
+             for c, cand in enumerate(it.candidates)
              if spec.judge and spec.candidate_runs > first and any(r.get("error") or not _ok(verdicts[("fit", i, c, j)], (i, c, j) in copies)
                                                     for j, r in enumerate(runs[(i, c)]))]
     if extra:
@@ -251,6 +291,9 @@ def validate_many(items, spec, run=None):
         coh = (verdicts[("coh", i, None, None)] or [{"agree": None, "of": len(ref), "divergent": set(), "reasons": {},
                                                 "cost_usd": 0.0}])[0]
         spend = sum((r["cost_usd"] or 0) for r in ref if not r.get("recorded")) + coh["cost_usd"]
+        quality = i in unstable
+        ref_ok_q = [(verdicts[("qref", i, None, n)] or [(None, "", 0.0)])[0] for n in range(len(ref))] if quality else []
+        spend += sum(cost for _, _, cost in ref_ok_q)
         cands = []
         for c, cand in enumerate(it.candidates):
             if same_model(it, cand):
@@ -263,14 +306,14 @@ def validate_many(items, spec, run=None):
             cruns, rows, kept = runs[(i, c)], [], 0
             unjudged = None
             for j, r in enumerate(cruns):
-                copy = (i, c, j) in copies
-                votes = verdicts[("fit", i, c, j)]
+                copy = (i, c, j) in copies and not quality
+                votes = verdicts[("qual" if quality else "fit", i, c, j)]
                 decided = [k for k, _, _ in votes if k is not None]      # unsure or failed votes abstain
                 if votes and len(decided) * 2 <= len(votes):            # most abstained: this run isn't judged
                     unjudged = unjudged or next(w for k, w, _ in votes if k is None)
                 yes = sum(1 for k in decided if k)
                 ok = _ok(votes, copy)
-                loose = sum(1 for k, w, _ in votes if k and w.startswith("acceptable:"))
+                loose = sum(1 for k, w, _ in votes if k and (quality or w.startswith("acceptable:")))
                 category = ("match" if copy else
                             "unclear" if r.get("error") or not votes or len(decided) * 2 <= len(votes) else
                             ("acceptable" if loose * 2 > yes else "match") if ok else "drift")
@@ -285,12 +328,13 @@ def validate_many(items, spec, run=None):
                                             (r.get("error") or "")),
                              "judges": [{"kept": k, "reason": w} for k, w, _ in votes]})
             failed = sum(1 for r in cruns if r.get("error")) + (0 if ref_ok[i] else len(cruns))
-            verdict, reason = _verdict(kept, len(cruns), failed, coh, spec)
+            verdict, reason = (_quality_verdict(kept, rows, failed, ref_ok_q, spec) if quality else
+                               _verdict(kept, len(cruns), failed, coh, spec))
             refused = next((r["error"] for r in cruns if (r.get("error") or "").startswith("this model does not accept")),
                            None)
             if refused and verdict == "unverified":             # the plain reason, not a count of failed calls
                 reason = refused
-            if ref_ok[i] and (coh.get("error") or unjudged):           # a judge call failed: nothing to certify
+            if ref_ok[i] and not quality and (coh.get("error") or unjudged):   # a judge call failed: nothing to certify
                 verdict, reason = "unverified", coh.get("error") or unjudged
             if not spec.judge:
                 verdict, reason = "not_judged", "the answers were measured, not judged"
@@ -301,6 +345,7 @@ def validate_many(items, spec, run=None):
             priced = [r["cost_usd"] for r in cruns if r.get("cost_usd") is not None]
             answers = Counter(x["category"] for x in rows) if spec.judge else {}
             cands.append({"label": cand.label, "model": cand.model, "settings": cand.settings or None,
+                          "basis": "quality" if quality else "agreement",
                           "kept": kept, "of": len(cruns),
                           "answers": {k: answers.get(k, 0) for k in ANSWERS},
                           "fit_rate": round(kept / len(cruns), 3) if cruns and spec.judge else None,
@@ -309,14 +354,17 @@ def validate_many(items, spec, run=None):
                           "latency_ms": round(sum(timed) / len(timed)) if timed else None,
                           "cost_usd": round(sum(priced) / len(priced), 6) if priced else None})
         out.append({"id": it.id, "model": it.model,
-                    "reference": {"agree": coh["agree"], "of": len(ref),
+                    "reference": {"agree": coh["agree"], "of": len(ref), "basis": "quality" if quality else "agreement",
+                                  "acceptable": sum(1 for k, _, _ in ref_ok_q if k) if quality else None,
                                   "consistency": round(coh["agree"] / len(ref), 3) if coh["agree"] is not None and ref
                                   else None,
                                   "runs": [{**{k: r.get(k) for k in ("output", "model", "usage", "latency_ms",
                                                                       "cost_usd", "error", "recorded", "stop_reason",
                                                                       "degraded", "dropped")},
                                             "agrees": (n + 1) not in coh["divergent"],
-                                            "reason": coh["reasons"].get(n + 1, "")} for n, r in enumerate(ref)]},
+                                            "acceptable": ref_ok_q[n][0] if quality else None,
+                                            "reason": (ref_ok_q[n][1] if quality and ref_ok_q[n][0] is False else
+                                                       coh["reasons"].get(n + 1, ""))} for n, r in enumerate(ref)]},
                     "candidates": cands, "spend_usd": round(spend, 6)})
     return out
 

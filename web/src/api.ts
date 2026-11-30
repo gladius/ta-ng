@@ -107,7 +107,7 @@ export type JobStatus = Job & {
 
 type Usage = { input: number; output: number; cache_read: number; cache_write: number; reasoning?: number | null }
 type Call = { output: string; model: string | null; usage: Usage | null; latency_ms: number | null; cost_usd: number | null; error: string | null }
-type OriginalAnswer = Call & { recorded: boolean | null; agrees: boolean; reason: string }
+type OriginalAnswer = Call & { recorded: boolean | null; agrees: boolean; acceptable?: boolean | null; reason: string }
 export type Category = 'match' | 'acceptable' | 'drift' | 'unclear'
 export type CandidateAnswer = Call & {
   degraded: boolean | null; dropped?: string[] | null; kept: boolean; category: Category | null; votes: string; reason: string
@@ -115,11 +115,12 @@ export type CandidateAnswer = Call & {
 }
 type CandidateResult = {
   label: string; model: string; verdict: Verdict; reason: string; judge_reason: string; kept: number; of: number
+  basis?: 'agreement' | 'quality' | null
   fit_rate: number | null; answers: Answers | null; latency_ms: number | null; cost_usd: number | null; runs: CandidateAnswer[]
 }
 export type Result = {
   id: string; model: string; spend_usd: number
-  reference: { agree: number | null; of: number; consistency: number | null; runs: OriginalAnswer[] }
+  reference: { agree: number | null; of: number; consistency: number | null; basis?: 'agreement' | 'quality' | null; acceptable?: number | null; runs: OriginalAnswer[] }
   candidates: CandidateResult[]
   request?: { messages: { role: string; content: string }[]; tools: string[]; settings?: Record<string, unknown> | null } | null
   notes?: string[] | null

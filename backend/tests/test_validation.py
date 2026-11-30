@@ -622,3 +622,26 @@ def test_the_saving_counts_only_the_requests_that_hold_up(monkeypatch):
     assert jobs.savings_of(reqs)["c"]["saving_pct"] is None
     measured = {0: {"original": {"cost": 10.0}, "c": {"cost": 2.0, "verdict": "not_judged"}}}
     assert jobs.savings_of(measured)["c"]["saving_pct"] is None                              # not 0%: never judged
+
+
+def test_an_original_that_disagrees_with_itself_is_judged_on_quality_when_switched_on(monkeypatch):
+    _judges(monkeypatch, agree=2)                                     # 2 of 5 agree: under the 0.6 floor
+    item = lambda: _item(candidates=("claude-haiku-4-5", "bad-model"))
+    off = validate(item(), Spec(), _run)                              # off (the default): unverified, as before
+    assert {c["verdict"] for c in off["candidates"]} == {"unverified"} and off["candidates"][0]["basis"] == "agreement"
+    monkeypatch.setattr(engine.judges, "fit", lambda *a: pytest.fail("an unstable request gets no fit judge"))
+    seen = []
+    def quality(req, answer, spec):
+        seen.append(answer)
+        return (False, "invents a refund", 0.001) if "bad" in answer else (True, "answers it", 0.001)
+    monkeypatch.setattr(engine.judges, "quality", quality)
+    r = validate(item(), Spec(quality_judge=True), _run)
+    good, bad = r["candidates"]
+    assert (good["verdict"], good["basis"], good["kept"], good["of"]) == ("within", "quality", 3, 3)
+    assert good["reason"].endswith("(3/3 acceptable vs original 5/5)")
+    assert (bad["verdict"], bad["kept"], bad["runs"][0]["category"]) == ("outside", 0, "drift")
+    assert r["reference"]["basis"] == "quality" and r["reference"]["acceptable"] == 5
+    assert len(seen) == 5 + 3 + 3                                     # the original's 5 answers, each candidate's 3
+    monkeypatch.setattr(engine.judges, "quality", lambda req, answer, spec: (None, "unclear: can't tell", 0.0))
+    unsure = validate(item(), Spec(quality_judge=True), _run)["candidates"][0]
+    assert unsure["verdict"] == "unverified" and "only 0 of them could be judged" in unsure["reason"]

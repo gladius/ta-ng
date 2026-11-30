@@ -16,6 +16,9 @@ class Spec:
     max_parallel: int = 8
     judge: bool = True                   # False: answers are measured (tokens, cost, latency), not judged
     max_output_tokens: int = 0           # 0: each re-run keeps its request's own cap; else this cap for every model
+    # an original whose answers differ (below coherence_floor): False, the request is unverified; True, every answer
+    # is judged on its own merits and the candidate held to the original's acceptable rate. Off until measured.
+    quality_judge: bool = False
 
 
 @dataclass(frozen=True)

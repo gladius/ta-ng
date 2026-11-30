@@ -43,6 +43,8 @@ export default function Review() {
   const r = one.data
   const cand = r?.candidates.find((c) => c.label === params.get('cand')) ?? r?.candidates[0]
   const judged = cand?.verdict !== 'not_judged' && cand?.verdict !== 'same_model'
+  const quality = cand?.basis === 'quality'                  // the baseline's answers differ: each judged on its own
+  const said = (k: string) => (quality ? (k === 'drift' ? 'not acceptable' : k === 'match' ? 'acceptable' : k) : k)
   const go = (patch: Record<string, string>) => setParams({ ...Object.fromEntries(params), ...patch })
   const firstOdd = cand && judged ? Math.max(0, cand.runs.findIndex((a) => kind(a) !== 'match')) : 0
   const picked = Number(params.get('answer') ?? firstOdd)
@@ -86,11 +88,11 @@ export default function Review() {
                 </div>
               </div>
               <p className={'verdict v-' + cand.verdict}>
-                <b>{cand.label} {verdictWord[cand.verdict]}{cand.verdict === 'within' || cand.verdict === 'outside' ? `: ${cand.kept} of ${cand.of} answers fit.` : '.'}</b>{' '}
+                <b>{cand.label} {verdictWord[cand.verdict]}{cand.verdict === 'within' || cand.verdict === 'outside' ? `: ${cand.kept} of ${cand.of} answers ${quality ? 'acceptable' : 'fit'}.` : '.'}</b>{' '}
                 {cand.verdict === 'unverified' || cand.verdict === 'same_model' ? cand.reason : judged && cand.judge_reason}
-                {judged && r.reference.agree != null && <div className="muted">{r.model} gave the same answer {r.reference.agree} of {r.reference.of} times.</div>}
+                {judged && r.reference.agree != null && <div className="muted">{r.model} gave the same answer {r.reference.agree} of {r.reference.of} times{quality ? `, so each answer was judged on its own merits: ${r.reference.acceptable ?? 0} of ${r.reference.of} of its answers acceptable` : ''}.</div>}
               </p>
-              {judged && logged && !logged.agrees && (
+              {judged && !quality && logged && !logged.agrees && (
                 <p className="verdict"><b>The re-runs do not reproduce the logged answer.</b> {logged.reason}</p>
               )}
 
@@ -136,13 +138,13 @@ export default function Review() {
                       <div className="row">
                         {refs.map((x, i) => (
                           <button key={i} type="button" className="answer-chip" aria-pressed={i === basePicked} onClick={() => go({ base: String(i) })}>
-                            {judged && <i className={x.error ? 'a-unclear' : x.agrees ? 'a-match' : 'a-drift'} />}{x.recorded ? 'logged' : i + 1}
+                            {judged && <i className={x.error ? 'a-unclear' : (quality ? x.acceptable !== false : x.agrees) ? 'a-match' : 'a-drift'} />}{x.recorded ? 'logged' : i + 1}
                           </button>
                         ))}
                       </div>
                     </div>
                     {original && <AnswerText output={original.output} error={original.error} />}
-                    {judged && original && !original.agrees && !original.error && <p className="note-line"><b>Unlike its other answers.</b> {original.reason}</p>}
+                    {judged && original && !original.error && (quality ? original.acceptable === false : !original.agrees) && <p className="note-line"><b>{quality ? 'Not acceptable.' : 'Unlike its other answers.'}</b> {original.reason}</p>}
                   </article>
                   {answer && (
                     <article className="picked">
@@ -151,7 +153,7 @@ export default function Review() {
                         <div className="row">
                           {cand.runs.map((a, i) => (
                             <button key={i} type="button" className="answer-chip" aria-pressed={i === picked} onClick={() => go({ cand: cand.label, answer: String(i) })}>
-                              {judged && <i className={'a-' + kind(a)} />}{i + 1}{judged && ' ' + kind(a)}
+                              {judged && <i className={'a-' + kind(a)} />}{i + 1}{judged && ' ' + said(kind(a))}
                             </button>
                           ))}
                         </div>
@@ -167,7 +169,7 @@ export default function Review() {
                   <div className={'judged k-' + kind(answer)}>
                     <i className={'a-' + kind(answer)} aria-hidden="true" />
                     <div>
-                      <b>Answer {picked + 1}: {kind(answer)}{answer.judges.length > 1 && answer.votes && ` · ${answer.votes.replace('/', ' of ')} checks agree`}</b>
+                      <b>Answer {picked + 1}: {said(kind(answer))}{answer.judges.length > 1 && answer.votes && ` · ${answer.votes.replace('/', ' of ')} checks agree`}</b>
                       {answer.judges.length > 1 ? <ol>{answer.judges.map((v, i) => <li key={i}>{v.reason}</li>)}</ol>
                         : <p>{answer.judges[0]?.reason ?? answer.reason}</p>}
                     </div>

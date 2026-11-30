@@ -143,6 +143,8 @@ class JobSpec(_Out):
     max_parallel: int
     judge: bool = Field(default=True, description="false: answers were measured, not judged")
     max_output_tokens: int = Field(default=0, description="The output cap of every re-run; 0: each request's own")
+    quality_judge: bool = Field(default=False, description="true: a request whose original answers differ (below "
+                                "coherence_floor) is judged answer by answer on its own merits instead of left unverified")
 
 
 class Verdict_(_Out):
@@ -334,18 +336,26 @@ class Call(_Out):
 class OriginalAnswer(Call):
     recorded: Optional[bool] = Field(description="true: the logged answer; otherwise a fresh re-run")
     agrees: bool = Field(description="Agrees with the rest of the original's answers")
-    reason: str = Field(description="Why it doesn't, when it doesn't")
+    acceptable: Optional[bool] = Field(default=None, description="basis 'quality' only: judged acceptable on its own "
+                                                                  "merits; null when the judge was unsure")
+    reason: str = Field(description="Why it doesn't agree, or isn't acceptable, when it isn't")
 
 
 class Reference(_Out):
     agree: Optional[int] = Field(description="How many of the original's answers agree; null when unknown")
     of: int
     consistency: Optional[float] = Field(description="agree / of")
+    basis: Optional[Literal["agreement", "quality"]] = Field(default=None, description=
+        "agreement: candidates are held to these answers; quality: these answers differ from one another, so every "
+        "answer, these and the candidates', was judged on its own merits")
+    acceptable: Optional[int] = Field(default=None, description="basis 'quality' only: how many of these answers "
+                                                                 "were judged acceptable")
     runs: list[OriginalAnswer]
 
 
 class Vote(_Out):
-    kept: Optional[bool] = Field(description="true: fits the original's answers; null: the judge was unsure")
+    kept: Optional[bool] = Field(description="true: fits the original's answers (basis 'quality': is acceptable); "
+                                              "null: the judge was unsure")
     reason: str
 
 
@@ -364,7 +374,10 @@ class CandidateResult(_Out):
     reason: str = Field(description="Why this verdict, e.g. '(4/5 vs original 5/5)' or why it is unverified")
     judge_reason: str = Field(description="The judges' most common reason behind the verdict")
     settings: Optional[dict] = Field(default=None, description="The settings this candidate ran with, when it has any")
-    kept: int = Field(description="Answers that fit")
+    basis: Optional[Literal["agreement", "quality"]] = Field(default=None, description=
+        "agreement: held to the original's answers; quality: the original's answers differ, so judged on its own "
+        "merits against the original's acceptable rate")
+    kept: int = Field(description="Answers that fit (basis 'quality': that are acceptable)")
     of: int
     fit_rate: Optional[float] = Field(description="kept / of: the share of this candidate's answers to this request that fit")
     answers: Optional[Answers]
