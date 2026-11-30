@@ -39,6 +39,8 @@ export type LabelSummary = {
   latency_vs_original_pct?: number | null
   output_tokens_vs_original_pct?: number | null
   comparison?: Comparisons | null
+  saving_pct?: number | null
+  saving_pct_max?: number | null
   avg_input_tokens?: number | null
   avg_output_tokens?: number | null
   avg_reasoning_tokens?: number | null

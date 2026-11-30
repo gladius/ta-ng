@@ -604,3 +604,21 @@ def test_a_candidate_that_is_the_original_is_not_run_or_compared(monkeypatch):
     assert haiku["verdict"] == low["verdict"] == "within"              # its own settings make it another candidate
     assert sent.count("claude-sonnet-5") == 4 + 3 and sent.count("claude-haiku-4-5") == 3   # 4 re-runs + "sonnet low"
     assert b["candidates"][0]["verdict"] == "same_model" and len(b["reference"]["runs"]) == 1 and b["spend_usd"] == 0
+
+
+def test_the_saving_counts_only_the_requests_that_hold_up(monkeypatch):
+    """Four requests the original pays 10 for; the candidate 2, 4, 5 and 1.2, judged within, within, outside and
+    unverified. Saved where it holds: (8 + 6) / 40 = 35%; with the unverified one too: 22.8 / 40 = 57%."""
+    from validation import jobs
+    monkeypatch.setattr(jobs, "figures", lambda cell: {"cost": cell["cost"]})
+    reqs = {n: {"original": {"cost": 10.0}, "c": {"cost": c, "verdict": v}}
+            for n, (c, v) in enumerate([(2, "within"), (4, "within"), (5, "outside"), (1.2, "unverified")])}
+    reqs[4] = {"original": {"cost": 10.0}, "c": {"cost": None, "verdict": "same_model"}}      # in no figure
+    got = jobs.savings_of(reqs)["c"]
+    assert (got["saving_pct"], got["saving_pct_max"]) == (35, 57)
+    assert got["saving_by_verdict"]["outside"] == {"requests": 1, "original_share_pct": 25, "saving_pct": 50}
+    assert got["saving_by_verdict"]["within"] == {"requests": 2, "original_share_pct": 50, "saving_pct": 70}
+    reqs[5] = {"original": {"cost": None}, "c": {"cost": 1.0, "verdict": "within"}}         # 4 of 5 priced: under 90%
+    assert jobs.savings_of(reqs)["c"]["saving_pct"] is None
+    measured = {0: {"original": {"cost": 10.0}, "c": {"cost": 2.0, "verdict": "not_judged"}}}
+    assert jobs.savings_of(measured)["c"]["saving_pct"] is None                              # not 0%: never judged

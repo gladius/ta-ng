@@ -171,6 +171,16 @@ def get(job_id):
         return _brief(row, _workers(c, [job_id]).get(job_id, 0)) if row else None
 
 
+def get_many(job_ids):
+    """{job_id: get(job_id)} for several jobs in two queries, whatever their number."""
+    if not job_ids:
+        return {}
+    with _engine().connect() as c:
+        rows = c.execute(select(_jobs).where(_jobs.c.id.in_(list(job_ids)))).all()
+        active = _workers(c, [r.id for r in rows])
+        return {r.id: _brief(r, active.get(r.id, 0)) for r in rows}
+
+
 def recent(limit=50, offset=0):
     with _engine().connect() as c:
         rows = c.execute(select(_jobs).order_by(_jobs.c.created_at.desc()).limit(limit).offset(offset)).all()
@@ -540,7 +550,9 @@ def summaries(job_ids):
                             "same_model": int(same or 0),
                             "avg_consistency" if label == "original" else "avg_fit_rate": _num(fit, 3),
                             "avg_latency_ms": None if lat is None else round(float(lat)), "avg_cost_usd": _num(cost, 6)})
-    comps = comparisons(job_ids)
+    cells = _cells_by_request(job_ids)
+    comps = {j: compare_requests(reqs) for j, reqs in cells.items()}
+    saves = {j: savings_of(reqs) for j, reqs in cells.items()}
     for job_id, rows in out.items():
         base = next((s for s in rows if s["label"] == "original"), {})
         for s in rows:
@@ -549,6 +561,8 @@ def summaries(job_ids):
             ran = s["requests"] - s["same_model"]               # a same-model request is in no rate
             s["within_rate"] = round(s["within"] / ran, 3) if ran else None
             s["comparison"] = comps.get(job_id, {}).get(s["label"])
+            s.update(saves.get(job_id, {}).get(s["label"]) or {"saving_pct": None, "saving_pct_max": None,
+                                                                "saving_by_verdict": None})
             for m, pct in (("cost", "cost_vs_original_pct"), ("latency", "latency_vs_original_pct"),
                            ("output_tokens", "output_tokens_vs_original_pct")):
                 s[pct] = ((s["comparison"] or {}).get(m) or {}).get("pct")
@@ -574,11 +588,42 @@ def compare_requests(by_request):
                 for m, stat in MEASURES.items()} for l in labels}
 
 
-def comparisons(job_ids):
-    """{job_id: compare_requests(...)} from the stored per-request rows: the only place a figure is set against the
-    original's (its fresh re-runs)."""
-    if not job_ids:
-        return {}
+def savings_of(by_request):
+    """{request: {label: cell row}} -> {candidate label: {saving_pct, saving_pct_max, saving_by_verdict}}, cost at list
+    price. saving_pct: the share of the original's cost over these requests that the candidate saves on the requests
+    where it holds up (within) only; a drift or an unjudged request saves nothing. saving_pct_max also counts the
+    not-verified ones, as if they held. saving_by_verdict: per verdict, its requests, their share of the original's
+    cost and the saving on them. Over the requests with a cost on both sides; all None under MIN_COVERAGE of them,
+    and when nothing was judged."""
+    from validation.compare import MIN_COVERAGE
+    rows = defaultdict(list)                                    # label -> [(verdict, candidate cost, original cost)]
+    for cells in by_request.values():
+        orig = cells.get("original")
+        for l, c in cells.items():
+            if l != "original" and c.get("verdict") != "same_model":
+                rows[l].append((c["verdict"], figures(c)["cost"], orig and figures(orig)["cost"]))
+    out = {}
+    for l, rs in rows.items():
+        both = [(v, c, o) for v, c, o in rs if c is not None and o is not None]
+        total = sum(o for _, _, o in both)
+        judged = any(v != "not_judged" for v, _, _ in rs)       # measured only: nothing held up or failed
+        if not judged or not both or len(both) < MIN_COVERAGE * len(rs) or total <= 0:
+            out[l] = {"saving_pct": None, "saving_pct_max": None, "saving_by_verdict": None}
+            continue
+        saved = lambda vs: sum(o - c for v, c, o in both if v in vs)
+        by = {}
+        for v in dict.fromkeys(v for v, _, _ in both):
+            its = [(c, o) for w, c, o in both if w == v]
+            base = sum(o for _, o in its)
+            by[v] = {"requests": len(its), "original_share_pct": round(base / total * 100),
+                     "saving_pct": round((base - sum(c for c, _ in its)) / base * 100) if base > 0 else None}
+        out[l] = {"saving_pct": round(saved({"within"}) / total * 100),
+                  "saving_pct_max": round(saved({"within", "unverified"}) / total * 100), "saving_by_verdict": by}
+    return out
+
+
+def _cells_by_request(job_ids):
+    """{job_id: {request: {label: cell row}}} with the columns the comparisons read, in submission order."""
     ce = _cells.c
     with _engine().connect() as c:
         rows = c.execute(select(ce.job_id, ce.seq, ce.label, ce.model, ce.served_model, ce.latency_ms, ce.input_tokens,
@@ -587,7 +632,13 @@ def comparisons(job_ids):
     by = defaultdict(lambda: defaultdict(dict))
     for r in rows:
         by[r["job_id"]][r["seq"]][r["label"]] = dict(r)
-    return {j: compare_requests(reqs) for j, reqs in by.items()}
+    return by
+
+
+def comparisons(job_ids):
+    """{job_id: compare_requests(...)} from the stored per-request rows: the only place a figure is set against the
+    original's (its fresh re-runs)."""
+    return {j: compare_requests(reqs) for j, reqs in _cells_by_request(job_ids).items()} if job_ids else {}
 
 
 def _flags(s, base):

@@ -235,6 +235,12 @@ class CostBasis(_Out):
                                                                        "its percentages (as in the summary)")
 
 
+class SavingPart(_Out):
+    requests: int
+    original_share_pct: int = Field(description="These requests' share of the original's cost")
+    saving_pct: Optional[int] = Field(description="The candidate's saving on them; negative: it costs more")
+
+
 class LabelSummary(_Out):
     label: str = Field(description="A candidate label, or 'original' for the baseline row")
     models: list[str] = Field(description="Models this label was asked to call")
@@ -254,6 +260,14 @@ class LabelSummary(_Out):
                                                 "comparison.cost's percentage (tokens at list price, the same requests)")
     latency_vs_original_pct: Optional[int] = Field(default=None, description="Candidates: -31 means 31% faster; "
                                                    "comparison.latency's percentage (medians, the same requests)")
+    saving_pct: Optional[int] = Field(default=None, description=
+        "Candidates: the share of the original's cost saved on the requests where the candidate holds up (within) "
+        "only; a drift or an unjudged request saves nothing. Cost at list price, over the requests with a cost on "
+        "both sides; null under 90% of them")
+    saving_pct_max: Optional[int] = Field(default=None, description="Candidates: saving_pct if the not-verified "
+                                                                     "requests held too")
+    saving_by_verdict: Optional[dict[str, SavingPart]] = Field(default=None, description=
+        "Candidates: per verdict, its requests, their share of the original's cost, and the saving on them")
     comparison: Optional[dict[str, Comparison]] = Field(default=None, description=
         "Candidates: per figure (cost, latency, input_tokens, output_tokens, output_chars), the candidate against the "
         "original on the requests that have it on both sides. Cost is per call at list price: every input token at the "

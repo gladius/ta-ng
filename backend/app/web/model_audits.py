@@ -82,10 +82,15 @@ def _audit(audit_id):
     return audits.refresh_status(a)
 
 
-def _view(a):
-    """An audit with its job's progress, in the public Audit shape."""
-    job = jobs.get(a["job_id"]) if a["job_id"] else None
-    names = {s["site"]: (s["profile"] or {}).get("name") or s["site"] for s in store.all_sites()} if a["samples"] else {}
+def _site_names():
+    return {s["site"]: (s["profile"] or {}).get("name") or s["site"] for s in store.all_sites()}
+
+
+def _view(a, job=None, names=None):
+    """An audit with its job's progress, in the public Audit shape. `job` and `names` (call-site -> name): when the
+    caller has them already, as the list does for every audit at once."""
+    job = job or (jobs.get(a["job_id"]) if a["job_id"] else None)
+    names = names if names is not None else (_site_names() if a["samples"] else {})
     return {"id": a["id"], "status": a["status"], "created_at": a["created_at"], "updated_at": job and job["updated_at"],
             "trigger": a["trigger"], "scope": a["scope"], "usecase": a["usecase"], "site": a["site"],
             "strategy": a["strategy"], "models": a["candidates"],
@@ -202,9 +207,11 @@ def start(body: AuditIn):
 @api.get("", summary="Audits, newest first", responses={200: {"model": list[public.Listed]}})
 def listing(page: int = Query(1, ge=1), per_page: int = Query(50, ge=1, le=200), with_summary: bool = False,
             usecase: Optional[str] = None, site: Optional[str] = None):
-    found = [audits.refresh_status(a) for a in audits.recent(per_page, _uc(usecase) if usecase else None, site,
-                                                            offset=(page - 1) * per_page)]
-    out = [_view(a) for a in found]
+    listed = audits.recent(per_page, _uc(usecase) if usecase else None, site, offset=(page - 1) * per_page)
+    by_job = jobs.get_many({a["job_id"] for a in listed if a["job_id"]})          # every job in two queries
+    found = [audits.refresh_status(a, by_job.get(a["job_id"])) for a in listed]
+    names = _site_names() if any(a["samples"] for a in found) else {}
+    out = [_view(a, by_job.get(a["job_id"]), names) for a in found]
     if with_summary:
         by = jobs.summaries([a["job_id"] for a in found if a["job_id"]])
         out = [{**v, "summary": by.get(a["job_id"], [])} for v, a in zip(out, found)]

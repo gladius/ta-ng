@@ -110,7 +110,11 @@ export default function Batch() {
                     {s.outside > 0 && <> · <b>{s.outside}</b> drift</>}{s.unverified > 0 && <> · {s.unverified} not verified</>}
                     {!!s.same_model && <span className="muted"> · {s.same_model} same model, not compared</span>}</span>
                 ) : <span className="muted">{ran ? 'answers not judged' : 'same model as the baseline on every request, not compared'}</span>}
-                {fact('output tokens', s.output_tokens_vs_original_pct)}{fact('cost', s.cost_vs_original_pct)}{fact('latency', s.latency_vs_original_pct)}
+                {s.saving_pct != null && (                         // a share of the baseline's whole cost, saved where it matches
+                  <span className="fact"><span className="muted">saving where it matches</span> <b>{s.saving_pct < 0 ? '−' : ''}{Math.abs(s.saving_pct)}%</b>
+                    <span className="muted"> of {vs}'s cost{s.saving_pct_max != null && s.saving_pct_max !== s.saving_pct && `, ${s.saving_pct_max}% if the ${s.unverified} not verified hold`}</span></span>
+                )}
+                {fact('output tokens', s.output_tokens_vs_original_pct)}{fact('cost per call', s.cost_vs_original_pct)}{fact('latency', s.latency_vs_original_pct)}
                 {!!s.flags?.length && <ul className="flags">{s.flags.map((f) => <li key={f}>{f}</li>)}</ul>}
               </div>
             )

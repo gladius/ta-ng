@@ -691,3 +691,29 @@ def test_a_same_model_request_is_counted_apart_and_in_no_rate(client, monkeypatc
     assert client.get("/api/audit/models/%s/results?show=problems" % job_id).json()["total"] == 0
     one = client.get("/api/audit/models/%s/results/req-3" % job_id).json()
     assert one["candidates"][0]["verdict"] == "same_model" and one["comparison"]["new"]["cost"]["requests"] == 0
+
+
+def test_the_audit_list_costs_the_same_queries_for_any_number_of_audits(client):
+    """The list read a few queries per audit (181 for 30 audits); now its queries don't grow with the audits."""
+    from sqlalchemy import event
+    from app.services import db
+
+    def queries():
+        n = [0]
+        def seen(*a):
+            n[0] += 1
+        event.listen(db.ready(), "before_cursor_execute", seen)
+        try:
+            assert client.get("/api/audit/models?with_summary=1").status_code == 200
+        finally:
+            event.remove(db.ready(), "before_cursor_execute", seen)
+        return n[0]
+    _post(client, {"items": [_item(1)]})
+    _work()
+    client.get("/api/audit/models")                       # the first read writes the finished audit's verdicts
+    few = queries()
+    for i in range(4):
+        _post(client, {"items": [_item(i)]})
+    _work()
+    client.get("/api/audit/models")
+    assert 0 < few and queries() == few

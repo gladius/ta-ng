@@ -394,20 +394,22 @@ def _verdicts(audit):
     return out
 
 
-def refresh_status(audit):
-    """Follow the job; when it ends, write the verdicts (once). Returns the current audit."""
+def refresh_status(audit, job=None):
+    """Follow the job (`job`: its jobs.get, when the caller has it already); when it ends, write the verdicts (once).
+    Returns the current audit."""
     if not audit["job_id"]:
         t = tasks.last("sample:" + audit["id"]) if audit["status"] == "sampling" else None
         if t and t["status"] == "failed":                  # its workers kept dying before it could say why
             _set(audit["id"], status="failed", error=t["error"], finished_at=_now())
             return get(audit["id"])
         return audit
-    job = jobs.get(audit["job_id"])
+    job = job or jobs.get(audit["job_id"])
     if not job:
         return audit
     if job["status"] in ("queued", "running"):            # running, or resumed after it stopped
-        if audit["status"] != job["status"]:
-            _set(audit["id"], status=job["status"], finished_at=None)
+        if audit["status"] == job["status"] and not audit["finished_at"]:
+            return audit
+        _set(audit["id"], status=job["status"], finished_at=None)
         return get(audit["id"])
     if audit["status"] == job["status"] and audit["finished_at"]:
         return audit                                       # its verdicts are written
