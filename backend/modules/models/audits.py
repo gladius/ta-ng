@@ -16,6 +16,7 @@ Candidates: the strategy's picks among the generative models the gateway serves,
 import dataclasses
 import datetime
 import json
+import logging
 import random
 import secrets
 from collections import defaultdict
@@ -27,6 +28,8 @@ from app.services import db
 from core import tasks
 from core.identity import store
 from validation import jobs
+
+log = logging.getLogger(__name__)
 
 STRATEGIES = {
     "cheaper": "lower tiers, same provider first, and open-weight models; up to 3 per call-site",
@@ -283,7 +286,9 @@ def start_requests(items, strategy="manual", asked=(), max_budget_usd=None, call
     from app.services.downgrade_refset import spec as app_spec
     audit_id = "aud_" + secrets.token_hex(5)
     spec = _spec(judge_model, judge, max_output_tokens)
-    samples = {"": [{"id": it["id"], "why": "sent"} for it in items]}
+    from connectors.bigquery.source import media_notes
+    samples = {"": [{"id": it["id"], "why": "sent", **({"notes": media_notes(it["request"]["media"])}
+                                                       if it["request"].get("media") else {})} for it in items]}
     eng = db.ready()
     with eng.begin() as c:
         c.execute(audits.insert().values(id=audit_id, created_at=_now(), trigger=trigger, usecase="", site=None,
@@ -302,7 +307,7 @@ def _fill(audit_id, usecase, site=None, strategy="cheaper", asked=(), n=DEFAULT_
     own, [{label, model, settings}], tried on every request."""
     from app.services.downgrade_refset import spec as app_spec
     from app.web.public import _logged_bodies
-    from connectors.bigquery.source import to_trace
+    from connectors.bigquery.source import media_notes, to_trace
     a = get(audit_id)
     if not a or a["status"] != "sampling":
         return
@@ -329,7 +334,13 @@ def _fill(audit_id, usecase, site=None, strategy="cheaper", asked=(), n=DEFAULT_
                 cands = candidates_for(req.get("model"), strategy, asked, auto, store.get(st))
                 if not cands and not extra:
                     continue
-                trace = to_trace(req, resp, usecase or "log")
+                try:
+                    trace = to_trace(req, resp, usecase or "log")
+                except Exception:               # a logged call we can't read is left out, not the whole audit
+                    log.exception("audit %s: logged call %s could not be read; left out", audit_id, s["id"])
+                    continue
+                if trace["media"]:
+                    s["notes"] = media_notes(trace["media"])
                 items.append({"id": s["id"], "request": trace, "model": req.get("model"), "recorded": trace["output"] or None,
                               "candidates": [{"label": (m + " now") if strategy == "drift_watch" else m, "model": m}
                                              for m in cands] + list(extra)})

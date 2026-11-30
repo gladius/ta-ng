@@ -108,6 +108,10 @@ def replay(trace, model, max_tokens=None):
         res = llm_client.run(model=model, messages=logged["messages"], max_tokens=max_tokens,
                              params={k: v for k, v in {**logged, **own}.items() if k != "messages" and v is not None})
     else:
+        if trace.get("media"):                 # rebuilt from text, it would ask without them: a false drift
+            from connectors.bigquery.source import media_words
+            raise ValueError("this request carries %s, which a re-run rebuilt from its text cannot send"
+                             % media_words(trace["media"]))
         system = "\n".join(m["content"] for m in trace.get("input_messages", []) if m.get("role") == "system")
         tools = _tools(trace)
         res = llm_client.run(model=model, messages=_messages(trace), max_tokens=max_tokens,

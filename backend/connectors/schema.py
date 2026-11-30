@@ -44,14 +44,14 @@ def norm_messages(raw):
     if not isinstance(raw, list):
         return []
     if raw and isinstance(raw[0], list):          # unwrap one level ([[msg, msg]])
-        raw = [m for grp in raw for m in grp]
+        raw = [m for grp in raw for m in (grp if isinstance(grp, list) else [grp])]
     return [_one_message(m) for m in raw]
 
 
 def norm_tools(tools):
     """[{type:function,function:{name,...}} | {name,...}] -> [[name, json_schema_str]]."""
     out = []
-    for t in tools or []:
+    for t in tools if isinstance(tools, list) else []:
         if not isinstance(t, dict):
             continue
         fn = t["function"] if isinstance(t.get("function"), dict) else t
@@ -112,8 +112,9 @@ def tool_calls_from_output(outputs):
         calls = kw.get("tool_calls") or (kw.get("additional_kwargs", {}) or {}).get("tool_calls") or []
         for tc in calls:
             if isinstance(tc, dict):
-                n = tc.get("name") or (tc.get("function", {}) or {}).get("name")
-                if n:
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                n = tc.get("name") or fn.get("name")
+                if isinstance(n, str) and n:
                     names.append(n)
     except Exception:
         pass

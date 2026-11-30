@@ -163,6 +163,8 @@ class Sample(_Out):
                                  "answer, random, or sent (your requests)")
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
+    notes: Optional[list[str]] = Field(default=None, description="What the request carries that a reader should know, "
+                                                                  "e.g. 'carries 2 images'")
 
 
 class Audit(_Out):
@@ -334,6 +336,8 @@ class Result(_Out):
     reference: Reference = Field(description="The original's own answers")
     candidates: list[CandidateResult]
     request: Optional[Sent] = Field(default=None, description="What was sent; on the one-request call only")
+    notes: Optional[list[str]] = Field(default=None, description="What the request carries that a reader should know, "
+                                                                  "e.g. 'carries 2 images'; on the one-request call only")
 
 
 class ResultsPage(_Out):
@@ -410,7 +414,11 @@ def parse_requests(requests, default_candidates):
         elif not isinstance(model, str) or len(model) > 120:
             problems.append("%s: request.model must be a model name of at most 120 characters" % it.id)
         ids.add(it.id)
-        trace = to_trace(it.request, it.response or {}, "api")
+        try:
+            trace = to_trace(it.request, it.response or {}, "api")
+        except Exception as e:                  # one request we can't read is named; the others are still checked
+            problems.append("%s: the request could not be read: %s" % (it.id, str(e)[:200] or type(e).__name__))
+            continue
         if not any(m["role"] == "user" for m in trace["input_messages"]):
             problems.append("%s: request.messages needs a user message" % it.id)
         out.append({"id": it.id, "request": trace, "model": it.request.get("model"),

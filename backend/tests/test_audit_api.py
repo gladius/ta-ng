@@ -603,3 +603,57 @@ def test_a_candidate_with_settings_gets_a_plain_label():
     assert candidate(CandidateIn(model="claude-opus-5", settings={"thinking": {"type": "disabled"}}))["label"] == \
         "claude-opus-5 · thinking off"
     assert candidate(CandidateIn(label="mine", model="m", settings={"top_p": 0.5}))["label"] == "mine"
+
+
+def test_one_unreadable_request_is_named_and_the_others_still_checked(client, monkeypatch):
+    from connectors.bigquery import source
+    real = source.to_trace
+    monkeypatch.setattr(source, "to_trace", lambda req, resp, agent: (_ for _ in ()).throw(RuntimeError("bad block"))
+                        if "order 2" in str(req) else real(req, resp, agent))
+    dup = _item(3, candidates=(("a", "m1"), ("a", "m2")))
+    r = client.post("/api/audit/models", json=_audit({"items": [_item(1), _item(2), dup]}))
+    assert r.status_code == 422
+    assert r.json()["detail"] == ["req-2: the request could not be read: bad block",
+                                  "req-3: candidate labels must be unique"]
+
+
+def test_an_unexpected_error_is_json_with_an_error_id(monkeypatch):
+    from app.web import model_audits
+    monkeypatch.setattr(model_audits.audits, "STRATEGIES", None)          # strategies() then fails on it
+    r = TestClient(app, raise_server_exceptions=False).get("/api/audit/models/strategies")
+    assert r.status_code == 500
+    body = r.json()
+    assert body["detail"] == "the server could not process this request" and body["error_id"].startswith("err_")
+
+
+def test_a_request_with_images_is_noted_and_a_model_refusing_them_says_why(client, monkeypatch):
+    from app.web import public as v
+    from validation import engine
+    item = _item(1, candidates=(("text-only", "gpt-5.4-nano"),))
+    item["request"]["messages"][1]["content"] = [{"type": "text", "text": "what is on this receipt?"},
+                                                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+
+    def run(trace, model):
+        if model == "gpt-5.4-nano":
+            raise RuntimeError("Invalid content type. image_url is only supported by certain models.")
+        return {"output": "a receipt", "usage": {"input": 10, "output": 2, "cache_read": 0, "cache_write": 0},
+                "latency_ms": 5, "model": model, "stop_reason": "stop", "degraded": False}
+    monkeypatch.setattr(engine.judges, "coherence", lambda req, outs, spec: {
+        "agree": len(outs), "of": len(outs), "divergent": set(), "reasons": {}, "cost_usd": 0.0})
+    monkeypatch.setattr(jobs, "validate_many", lambda items, spec: engine.validate_many(items, spec, run))
+    job_id = _post(client, {"items": [item]})
+    assert client.get("/api/audit/models/" + job_id).json()["samples"][""][0]["notes"] == ["carries 1 image"]
+    _work()
+    one = v.Result.model_validate(client.get("/api/audit/models/%s/results/req-1" % job_id).json())
+    assert one.notes == ["carries 1 image"] and "[image]" in one.request.messages[1].content
+    cand = one.candidates[0]
+    assert (cand.verdict, cand.reason) == ("unverified", "this model does not accept the 1 image this request carries")
+
+
+def test_a_rebuilt_rerun_never_drops_the_media_it_carries(monkeypatch):
+    from app.services import audit, llm_client
+    monkeypatch.setattr(llm_client, "run", lambda **kw: pytest.fail("must not call the model"))
+    trace = {"input_messages": [{"role": "user", "content": "[image]\nwhat is this?"}], "logged_request": None,
+             "media": {"image": 1}}
+    with pytest.raises(ValueError, match="carries 1 image, which a re-run rebuilt from its text cannot send"):
+        audit.replay(trace, "gpt-5.4")

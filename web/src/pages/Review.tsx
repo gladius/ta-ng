@@ -73,7 +73,7 @@ export default function Review() {
               <div className="head">
                 <div>
                   <h1 className="mono">{r.id}</h1>
-                  <p className="meta">baseline {r.model}</p>
+                  <p className="meta">baseline {r.model}{r.notes?.length ? ' · ' + r.notes.join(' · ') : ''}</p>
                 </div>
                 <div className="seg" role="group" aria-label="Candidate">
                   {r.candidates.map((c) => (

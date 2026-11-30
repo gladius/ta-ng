@@ -268,8 +268,9 @@ def one_result(audit_id: str, request_id: str):
     got = jobs.request(_job_of(audit_id), request_id)
     if not got or got[1] is None:
         raise HTTPException(404, "no finished request %r in this audit" % request_id)
+    from connectors.bigquery.source import media_notes
     trace = got[0]["request"]
-    return {**got[1], "request": {"messages": [{"role": m["role"], "content": m["content"]}
+    return {**got[1], "notes": media_notes(trace.get("media")) or None, "request": {"messages": [{"role": m["role"], "content": m["content"]}
                                                for m in trace.get("input_messages", [])],
                                   "tools": [t[0] for t in trace.get("tools_defined", [])],
                                   "settings": {k: v for k, v in (trace.get("logged_request") or {}).items()

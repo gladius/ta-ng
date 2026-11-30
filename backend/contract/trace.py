@@ -35,24 +35,40 @@ def norm_role(x):
     return _ROLE.get(str(x or "").lower(), "user")
 
 
+# content blocks that carry media, by the kind a reader is told about: never read out (base64, a URL, a file id)
+MEDIA = {"image": "image", "image_url": "image", "input_image": "image", "document": "document", "file": "file",
+         "input_file": "file", "audio": "audio", "input_audio": "audio", "video": "video", "video_url": "video"}
+
+
+def media_marker(block):
+    """'[image]', '[document: Q3 report]': what a media block is, without its bytes."""
+    kind = MEDIA[block["type"]]
+    inner = block.get(block["type"]) if isinstance(block.get(block["type"]), dict) else {}
+    name = block.get("title") or block.get("filename") or inner.get("filename")
+    return "[%s: %s]" % (kind, name) if isinstance(name, str) and name else "[%s]" % kind
+
+
 def norm_content(c):
-    """Flatten message content (str, content-parts list, or dict) to a string."""
+    """Flatten message content to a string, whatever its shape: a string, content blocks nested to any depth (a tool
+    result holding an image and text), a dict. Never raises. Media reads as a marker, never its bytes; thinking is
+    left out (reasoning, not answer text); a block with no text of its own reads as its JSON."""
     if c is None:
         return ""
     if isinstance(c, str):
         return c
-    if isinstance(c, list):
-        parts = []
-        for p in c:
-            if isinstance(p, str):
-                parts.append(p)
-            elif isinstance(p, dict):
-                if p.get("type") in ("thinking", "redacted_thinking"):
-                    continue                                   # reasoning, not answer text
-                parts.append(p.get("text") or p.get("content") or (json.dumps(p) if p else ""))
-        return "\n".join(x for x in parts if x)
+    if isinstance(c, (list, tuple)):
+        return "\n".join(x for x in (norm_content(p) for p in c) if x)
     if isinstance(c, dict):
-        return c.get("text") or c.get("content") or json.dumps(c)
+        kind = c.get("type") if isinstance(c.get("type"), str) else None
+        if kind in ("thinking", "redacted_thinking"):
+            return ""
+        if kind in MEDIA:
+            return media_marker(c)
+        if isinstance(c.get("text"), str):
+            return c["text"]
+        if c.get("content") is not None:
+            return norm_content(c["content"])
+        return json.dumps(c, ensure_ascii=False, default=str) if c else ""
     return str(c)
 
 

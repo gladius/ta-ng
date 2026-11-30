@@ -16,9 +16,11 @@ every output, never a cut. Verdict, relative to the original's consistency:
 No winner is picked: every run is reported with latency, tokens, served model and cost for the caller to rank.
 """
 import json
+import re
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
+from contract.trace import MEDIA, media_marker
 from validation import judges
 from validation.pricing import cost_of
 
@@ -54,7 +56,9 @@ def _said(content):
                 return "[calls %s(%s)]" % (p.get("name"), json.dumps(p.get("input") or {}, ensure_ascii=False))
             if p.get("type") == "tool_result":
                 return "[tool result] " + _said(p.get("content"))
-            return p.get("text") or "[%s]" % p.get("type", "part")
+            if isinstance(p.get("type"), str) and p["type"] in MEDIA:
+                return media_marker(p)
+            return p["text"] if isinstance(p.get("text"), str) and p["text"] else "[%s]" % p.get("type", "part")
         return "\n".join(part(p) for p in content)
     return content if isinstance(content, str) else "" if content is None else json.dumps(content)
 
@@ -70,12 +74,14 @@ def request_text(trace):
     msgs = sent.get("messages") or trace.get("input_messages") or []
     if sent.get("system") and sent.get("messages"):          # Anthropic's format keeps the system prompt beside them
         msgs = [{"role": "system", "content": sent["system"]}, *msgs]
-    tools = ([json.dumps(t.get("function", t), ensure_ascii=False) for t in sent.get("tools") or []] if sent else
-             [schema for _, schema in trace.get("tools_defined") or []])
+    listed = sent.get("tools") if isinstance(sent.get("tools"), list) else []
+    tools = ([json.dumps(t.get("function", t) if isinstance(t, dict) else t, ensure_ascii=False, default=str)
+              for t in listed] if sent else [schema for _, schema in trace.get("tools_defined") or []])
     parts = []
     for m in msgs:
-        calls = "".join("\n[calls %s(%s)]" % (c.get("function", {}).get("name"), c.get("function", {}).get("arguments"))
-                        for c in m.get("tool_calls") or [])
+        fns = [c.get("function") if isinstance(c.get("function"), dict) else {} for c in
+               (m.get("tool_calls") if isinstance(m.get("tool_calls"), list) else []) if isinstance(c, dict)]
+        calls = "".join("\n[calls %s(%s)]" % (f.get("name"), f.get("arguments")) for f in fns)
         parts.append("%s:\n%s%s" % (_ROLE.get(m.get("role"), str(m.get("role")).upper()), _said(m.get("content")),
                                      calls))
     if tools:
@@ -99,12 +105,18 @@ def _call(run, trace, model):
         from app.services.llm_client import Refused, Unreachable
         if isinstance(e, (Unreachable, Refused)):
             raise
-        return {"output": "", "error": str(e)[:200], "model": model, "usage": None, "latency_ms": None, "cost_usd": None}
+        error = str(e)[:200]
+        if trace.get("media") and _MEDIA_REFUSED.search(error.lower()):
+            from connectors.bigquery.source import media_words
+            error = "this model does not accept the %s this request carries" % media_words(trace["media"])
+        return {"output": "", "error": error, "model": model, "usage": None, "latency_ms": None, "cost_usd": None}
     r.setdefault("model", model)
     r["cost_usd"] = cost_of(r.get("model"), r.get("usage"))
     return r
 
 
+# a provider's refusal of the media a request carries, as its error words it
+_MEDIA_REFUSED = re.compile(r"image|vision|multi-?modal|document|pdf|audio|video|media")
 ANSWERS = ("match", "acceptable", "drift", "unclear")       # what each candidate answer was judged
 _TOO_LARGE = ("context length", "context_length", "context window", "maximum context", "prompt is too long",
               "input is too long", "too many tokens")               # a judge call's error when the prompt doesn't fit
@@ -256,6 +268,10 @@ def validate_many(items, spec, run=None):
                              "judges": [{"kept": k, "reason": w} for k, w, _ in votes]})
             failed = sum(1 for r in cruns if r.get("error")) + (0 if ref_ok[i] else len(cruns))
             verdict, reason = _verdict(kept, len(cruns), failed, coh, spec)
+            refused = next((r["error"] for r in cruns if (r.get("error") or "").startswith("this model does not accept")),
+                           None)
+            if refused and verdict == "unverified":             # the plain reason, not a count of failed calls
+                reason = refused
             if ref_ok[i] and (coh.get("error") or unjudged):           # a judge call failed: nothing to certify
                 verdict, reason = "unverified", coh.get("error") or unjudged
             if not spec.judge:

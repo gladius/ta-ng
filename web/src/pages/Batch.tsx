@@ -54,7 +54,7 @@ export default function Batch() {
   const delta = (v?: number | null, b?: number | null) => { const p = vsPct(v ?? null, b ?? null); return p == null ? null : <div><b>{p === 0 ? 'same' : change(p)}</b></div> }
   const fact = (name: string, p?: number | null) => p != null && <span className="fact"><span className="muted">{name}</span> <b>{p === 0 ? 'same' : change(p)}</b></span>
   const sites = Object.keys(j.samples ?? {}).filter(Boolean)                 // call-sites of a sampled audit; none for sent requests
-  const picked = Object.fromEntries(Object.entries(j.samples ?? {}).flatMap(([st, xs]) => xs.map((x) => [x.id, { st, why: x.why }])))
+  const picked = Object.fromEntries(Object.entries(j.samples ?? {}).flatMap(([st, xs]) => xs.map((x) => [x.id, { st, why: x.why, notes: x.notes ?? [] }])))
   const judged = j.spec?.judge !== false
   const pages = Math.max(1, Math.ceil((results.data?.total ?? 0) / PER_PAGE))
 
@@ -253,7 +253,7 @@ export default function Batch() {
                   const url = `/audit/models/${j.id}/requests/${encodeURIComponent(r.id)}`   // ids may hold / ? # %
                   return (
                     <tr key={r.id}>
-                      <td className="mono"><Link to={url}>{r.id}</Link></td>
+                      <td><Link className="mono" to={url}>{r.id}</Link>{picked[r.id]?.notes.length > 0 && <div className="muted">{picked[r.id].notes.join(' · ')}</div>}</td>
                       {sites.length > 0 && <><td>{j.site_names[picked[r.id]?.st] ?? '—'}</td><td className="muted">{picked[r.id]?.why ?? ''}</td></>}
                       {cands.map((s) => {
                         const c = r.candidates.find((x) => x.label === s.label)

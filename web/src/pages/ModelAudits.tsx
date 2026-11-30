@@ -10,7 +10,7 @@ export type Verdict = { requests: number; within: number; outside: number; unver
 export type Audit = Omit<JobStatus, 'status' | 'spec'> & {
   status: 'sampling' | 'queued' | 'running' | 'done' | 'stopped' | 'failed'
   trigger: string; scope: 'usecase' | 'site' | 'requests'; usecase: string | null; site: string | null; strategy: string; models: string[]
-  samples: Record<string, { id: string; why: string; prompt_tokens?: number; completion_tokens?: number }[]>
+  samples: Record<string, { id: string; why: string; prompt_tokens?: number; completion_tokens?: number; notes?: string[] | null }[]>
   verdicts: Record<string, Record<string, Verdict>> | null; site_names: Record<string, string>
   spec: JobStatus['spec'] | null
 }

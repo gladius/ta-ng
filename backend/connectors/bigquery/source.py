@@ -71,7 +71,32 @@ def sendable(field):
 _ROLES = {"system", "developer", "user", "assistant", "tool", "function"}
 
 
-_BLOCKS = {"tool_use", "tool_result", "thinking", "redacted_thinking"}       # content blocks only Anthropic's format has
+# content blocks only Anthropic's format has: tool calls and results (its own, a server's, an MCP server's), thinking,
+# search results, and media given by `source`
+_BLOCKS = {"tool_use", "tool_result", "thinking", "redacted_thinking", "server_tool_use", "web_search_tool_result",
+           "web_fetch_tool_result", "code_execution_tool_result", "bash_code_execution_tool_result",
+           "text_editor_code_execution_tool_result", "mcp_tool_use", "mcp_tool_result", "search_result",
+           "container_upload"}
+
+
+def _blocks(content):
+    """Every content block in `content`, nested ones included (a tool result holding an image)."""
+    if isinstance(content, list):
+        for b in content:
+            yield from _blocks(b)
+    elif isinstance(content, dict):
+        yield content
+        if isinstance(content.get("content"), (list, dict)):
+            yield from _blocks(content["content"])
+
+
+def _kind(block):
+    return block.get("type") if isinstance(block.get("type"), str) else None
+
+
+def _messages_of(body):
+    msgs = body.get("messages")
+    return [m for m in msgs if isinstance(m, dict)] if isinstance(msgs, list) else []
 
 
 def request_format(body):
@@ -79,36 +104,63 @@ def request_format(body):
     A re-run goes back through the same endpoint: the other one refuses these fields."""
     if isinstance(body.get("system"), (str, list)) or "output_config" in body or "anthropic_version" in body:
         return "anthropic"
-    for m in body.get("messages") or []:
-        content = m.get("content") if isinstance(m, dict) else None
-        if isinstance(content, list) and any(isinstance(b, dict) and (b.get("type") in _BLOCKS or (
-                b.get("type") == "image" and "source" in b)) for b in content):
+    for m in _messages_of(body):
+        if any(_kind(b) in _BLOCKS or (_kind(b) in ("image", "document") and "source" in b)
+               for b in _blocks(m.get("content"))):
             return "anthropic"
     return "openai"
 
 
+def media_of(body):
+    """{kind: count} of the media a request carries (images, documents, files, audio, video), inside tool results
+    too; {} for none."""
+    from contract.trace import MEDIA
+    out = {}
+    for m in _messages_of(body):
+        for b in _blocks(m.get("content")):
+            if _kind(b) in MEDIA:
+                out[MEDIA[b["type"]]] = out.get(MEDIA[b["type"]], 0) + 1
+    return out
+
+
+def media_words(media):
+    """{'image': 2, 'document': 1} -> '1 document and 2 images'; '' for none."""
+    return " and ".join("%d %s%s" % (n, kind, "" if n == 1 else "s") for kind, n in sorted((media or {}).items()))
+
+
+def media_notes(media):
+    """{'image': 2} -> ['carries 2 images']: what a reader of the request should know it holds."""
+    said = media_words(media)
+    return ["carries " + said] if said else []
+
+
 def _answer(resp):
-    """The logged answer as the message the schema readers take, whichever format it was logged in."""
+    """The logged answer as the message the schema readers take, whichever format it was logged in; {} when it has
+    neither shape."""
     if isinstance(resp.get("content"), list) and not resp.get("choices"):          # Anthropic's: content blocks
         blocks = [b for b in resp["content"] if isinstance(b, dict)]
-        return {"content": "\n".join(b.get("text") or "" for b in blocks if b.get("type") == "text"),
+        return {"content": "\n".join(b["text"] for b in blocks if b.get("type") == "text" and isinstance(b.get("text"), str)),
                 "tool_calls": [{"function": {"name": b.get("name"), "arguments": b.get("input") or {}}}
                                for b in blocks if b.get("type") == "tool_use"]}
-    return ((resp.get("choices") or [{}])[0] or {}).get("message") or {}
+    choices = resp.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    message = first.get("message") if isinstance(first, dict) else None
+    return message if isinstance(message, dict) else {}
 
 
 def _as_sent(body):
     """The request as a re-run sends it (all but NOT_SENT), or None when its messages aren't OpenAI chat messages
     (then it is rebuilt from the trace)."""
     msgs = body.get("messages")
-    if not (isinstance(msgs, list) and msgs and all(isinstance(m, dict) and m.get("role") in _ROLES for m in msgs)):
+    if not (isinstance(msgs, list) and msgs and all(isinstance(m, dict) and isinstance(m.get("role"), str) and m["role"] in _ROLES for m in msgs)):
         return None
     return {k: v for k, v in body.items() if sendable(k) and v is not None}
 
 
 def to_trace(request, response, agent):
     """One logged (request, response) pair -> a contract trace."""
-    req, resp = _json(request), _json(response) or {}
+    req, resp = _json(request), _json(response)
+    resp = resp if isinstance(resp, dict) else {}
     body = req if isinstance(req, dict) else {"messages": req}
     fmt = request_format(body)
     lead = [{"role": "system", "content": body["system"]}] if fmt == "anthropic" and body.get("system") else []
@@ -128,6 +180,7 @@ def to_trace(request, response, agent):
     t["max_output_tokens"] = body.get("max_tokens") or body.get("max_completion_tokens")
     t["logged_request"] = _as_sent(body)
     t["logged_format"] = fmt
+    t["media"] = media_of(body)
     return t
 
 

@@ -32,6 +32,18 @@ async def _lifespan(app):
 # PATH_PREFIX: what the deployment puts in front of every path; nginx strips it, /docs and its spec need to know it.
 app = FastAPI(title="Token Auditor", lifespan=_lifespan, root_path=credentials.get_config("PATH_PREFIX", ""))
 
+
+@app.exception_handler(Exception)
+async def _unexpected(request, exc):
+    """Any error no route handled: JSON with an id the caller can report, the stack trace logged under that id; never
+    a bare 'Internal Server Error'."""
+    import logging
+    import secrets
+    error_id = "err_" + secrets.token_hex(4)
+    logging.getLogger("token_auditor").error("%s %s %s failed", error_id, request.method, request.url.path,
+                                             exc_info=exc)
+    return JSONResponse({"detail": "the server could not process this request", "error_id": error_id}, status_code=500)
+
 from app.web import cache, callsites, model_audits, public, quality, schedules, suite  # noqa: E402  the APIs and the downloads
 app.include_router(suite.api)
 app.include_router(cache.api)

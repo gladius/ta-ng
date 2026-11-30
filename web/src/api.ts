@@ -65,11 +65,15 @@ export class ApiError extends Error {
 export async function get<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(PREFIX + '/api' + path, { headers: { Accept: 'application/json' }, ...init })
   if (!r.ok) {
-    let why = r.statusText
+    let why = r.status >= 500
+      ? `The server could not process this request (HTTP ${r.status}, no details). Report the time of the attempt.`
+      : r.statusText
     try {
-      const body = await r.json()
-      why = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
-    } catch { /* not JSON: keep the status text */ }
+      const body = await r.json()                     // one line per problem, and the id to report an unexpected error by
+      const d = body.detail
+      why = (Array.isArray(d) ? d.join('\n') : typeof d === 'string' ? d : JSON.stringify(d)) +
+        (body.error_id ? ` (error id ${body.error_id})` : '')
+    } catch { /* not JSON: keep the message above */ }
     throw new ApiError(r.status, why)
   }
   return r.json() as Promise<T>
@@ -101,6 +105,7 @@ export type Result = {
   reference: { agree: number | null; of: number; consistency: number | null; runs: OriginalAnswer[] }
   candidates: CandidateResult[]
   request?: { messages: { role: string; content: string }[]; tools: string[]; settings?: Record<string, unknown> | null } | null
+  notes?: string[] | null
 }
 export type ResultsPage = { page: number; per_page: number; total: number; results: Result[] }
 
